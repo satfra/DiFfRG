@@ -8,6 +8,8 @@
 #include <deal.II/base/polynomials_p.h>
 #include <deal.II/dofs/dof_handler.h>
 #include <deal.II/fe/mapping.h>
+#include <deal.II/fe/mapping_cartesian.h>
+#include <deal.II/fe/mapping_q1.h>
 #include <deal.II/grid/grid_tools.h>
 #include <deal.II/lac/vector.h>
 #include <limits>
@@ -94,10 +96,12 @@ namespace DiFfRG
       double weight;
     };
 
+    /// @p anchor_cell: the active cell around @p anchor, if the caller has located it already.
     template <int dim>
-    std::pair<EoMVectorPolynomial<dim>, dealii::Point<dim>>
-    initialize_eom_polynomial(const dealii::DoFHandler<dim> &dofs, const dealii::Mapping<dim> &mapping,
-                              const dealii::Point<dim> &anchor, const Config::EoMConfig &config)
+    std::pair<EoMVectorPolynomial<dim>, dealii::Point<dim>> initialize_eom_polynomial(
+        const dealii::DoFHandler<dim> &dofs, const dealii::Mapping<dim> &mapping, const dealii::Point<dim> &anchor,
+        const Config::EoMConfig &config,
+        const std::optional<typename dealii::DoFHandler<dim>::active_cell_iterator> &anchor_cell = std::nullopt)
     {
       const auto components = dofs.get_fe().n_components();
       if ((!config.patch_direction.empty() && config.patch_direction.size() != dim) ||
@@ -112,7 +116,8 @@ namespace DiFfRG
       fit.coefficients.resize(components);
       fit.orders.resize(components);
       fit.relative_residuals.resize(components);
-      const auto cell = dealii::GridTools::find_active_cell_around_point(mapping, dofs, anchor).first;
+      const auto cell =
+          anchor_cell ? *anchor_cell : dealii::GridTools::find_active_cell_around_point(mapping, dofs, anchor).first;
       dealii::Point<dim> width;
       for (unsigned int d = 0; d < dim; ++d) {
         width[d] = cell->extent_in_direction(d);
@@ -143,10 +148,19 @@ namespace DiFfRG
       dealii::Point<dim> midpoint;
       for (unsigned int d = 0; d < dim; ++d)
         midpoint[d] = .5;
+      // With a Q1 mapping the centre lies in the vertex bounding box, so the box bounds its distance from below.
+      const bool centre_in_box = dynamic_cast<const dealii::MappingQ1<dim> *>(&mapping) != nullptr ||
+                                 dynamic_cast<const dealii::MappingCartesian<dim> *>(&mapping) != nullptr;
       for (const auto &cell : dofs.active_cell_iterators()) {
+        auto [lower, upper] = cell->bounding_box().get_boundary_points();
+        if (centre_in_box) {
+          double box_distance_squared = 0.;
+          for (unsigned int d = 0; d < dim; ++d)
+            box_distance_squared += std::pow(std::max({0., lower[d] - anchor[d], anchor[d] - upper[d]}) / width[d], 2);
+          if (box_distance_squared > (1. + 1e-8) * config.patch_radius * config.patch_radius) continue;
+        }
         const auto point = mapping.transform_unit_to_real_cell(cell, midpoint);
         double distance_squared = 0., side = 0., geometry_scale = 1.;
-        auto [lower, upper] = cell->bounding_box().get_boundary_points();
         bool allowed = true;
         for (unsigned int d = 0; d < dim; ++d) {
           distance_squared += std::pow((point[d] - anchor[d]) / width[d], 2);
@@ -245,13 +259,13 @@ namespace DiFfRG
     }
 
     template <int dim, typename VectorType>
-    std::optional<EoMVectorPolynomial<dim>>
-    fit_eom_polynomial(const VectorType &state, const dealii::DoFHandler<dim> &dofs,
-                       const dealii::Mapping<dim> &mapping, const dealii::Point<dim> &anchor,
-                       const Config::EoMConfig &config)
+    std::optional<EoMVectorPolynomial<dim>> fit_eom_polynomial(
+        const VectorType &state, const dealii::DoFHandler<dim> &dofs, const dealii::Mapping<dim> &mapping,
+        const dealii::Point<dim> &anchor, const Config::EoMConfig &config,
+        const std::optional<typename dealii::DoFHandler<dim>::active_cell_iterator> &anchor_cell = std::nullopt)
     {
       if (config.patch_order == 0 || dofs.get_fe().degree != 0) return std::nullopt;
-      auto [fit, width] = initialize_eom_polynomial(dofs, mapping, anchor, config);
+      auto [fit, width] = initialize_eom_polynomial(dofs, mapping, anchor, config, anchor_cell);
       const auto samples = collect_eom_patch_samples(state, dofs, mapping, anchor, width, config);
       if (!samples || samples->empty()) return std::nullopt;
       fit.sample_count = samples->size();

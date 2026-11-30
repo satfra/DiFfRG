@@ -1,8 +1,10 @@
 # Python API
 
-The DiFfRG Python package collects tools for analysing the results of DiFfRG
-simulations:
+The DiFfRG Python package defines models in Python (see
+[Models in Python](getting_started/python_models.md)) and collects tools for analysing the results of
+DiFfRG simulations:
 
+- `DiFfRG.model` — define a model in Python; `DiFfRG.Model` compiles and runs it.
 - `DiFfRG.file_io` — read simulation output (VTK / HDF5 / CSV).
 - `DiFfRG.plot` — plotting helpers built on matplotlib.
 - `DiFfRG.phasediagram` — run parameter scans / phase-diagram sweeps from Python.

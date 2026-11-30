@@ -140,6 +140,7 @@ namespace DiFfRG
         });
 
         F.reinit(n_blocks * n, Term::flux);
+        F.request_components(out.requested_components());
         asImp().evaluate_batch(F, stacked);
 
         tbb::parallel_for(tbb::blocked_range<size_t>(0, n), [&](const tbb::blocked_range<size_t> &r) {

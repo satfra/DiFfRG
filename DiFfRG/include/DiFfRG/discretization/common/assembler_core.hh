@@ -32,11 +32,24 @@
 #include <DiFfRG/discretization/common/phase_times.hh>
 #include <DiFfRG/discretization/common/solution_sample.hh>
 #include <DiFfRG/discretization/data/output_session.hh>
+#include <DiFfRG/model/model.hh>
 
 namespace DiFfRG
 {
   namespace internal
   {
+    template <typename T> struct MemberClass;
+    template <typename R, typename C, typename... A> struct MemberClass<R (C::*)(A...) const> {
+      using type = C;
+    };
+    template <typename T> inline constexpr bool is_abstract_model = false;
+    template <typename M, typename C> inline constexpr bool is_abstract_model<def::AbstractModel<M, C>> = true;
+
+    /// Whether @p Model inherits def::AbstractModel's EoM, (u_0, 0, ..., 0), rather than declaring its own.
+    template <typename Model, int dim, typename Values>
+    concept UsesDefaultEoM = requires { &Model::template EoM<dim, Values>; } &&
+                             is_abstract_model<typename MemberClass<decltype(&Model::template EoM<dim, Values>)>::type>;
+
     /**
      * @brief A solution vector, and optionally its time derivative, with the constraints applied: hanging-node
      * values from their masters, and the model's affine constraints. The timesteppers do not apply them, so the
@@ -131,8 +144,13 @@ namespace DiFfRG
 
       const auto &get_discretization() const { return discretization; }
       auto &get_discretization() { return discretization; }
+      const Model &get_model() const { return model; }
 
-      virtual void set_time(double t) override { model.set_time(t); }
+      virtual void set_time(double t) override
+      {
+        model.set_time(t);
+        time = t;
+      }
 
       virtual MPI_Comm get_communicator() const override { return discretization.get_communicator(); }
 
@@ -182,6 +200,7 @@ namespace DiFfRG
 
       virtual void restore_snapshot_state(const SnapshotSpatialState &state, VectorType &spatial) override
       {
+        forget_time_cache();
         restore_spatial_state(state, discretization, *this, spatial);
       }
 
@@ -192,6 +211,7 @@ namespace DiFfRG
 
       virtual bool load_model_state(const ModelState &state) override
       {
+        forget_time_cache();
         return DiFfRG::internal::load_model_state(model, state);
       }
 
@@ -206,7 +226,11 @@ namespace DiFfRG
                              return model.EoM_postprocess(p, values);
                            }).point;
           derived().prepare_point_evaluation(solution);
-          return model.template needs_restart<dim, NumberType>(t, EoM, derived().extractor_sample(solution));
+          const bool restart =
+              model.template needs_restart<dim, NumberType>(t, EoM, derived().extractor_sample(solution));
+          // The model may have changed its state for the restart at this same time.
+          if (restart) forget_time_cache();
+          return restart;
         } else
           return false;
       }
@@ -301,9 +325,35 @@ namespace DiFfRG
       void extract(Extractors &data, const VectorType &solution, const VariablesVector &variables, bool search_EoM,
                    bool set_EoM, bool postprocess) const
       {
+        if (coupling.values)
+          data = *coupling.values;
+        else
+          compute_extractors(data, solution, variables, search_EoM, set_EoM, postprocess);
+      }
+
+      /**
+       * @brief Couple the extractors to other assemblers, see MultiMesh::Assembler. From then on, extract() and
+       * extract_with_jacobian() return @p values instead of computing the extractors, and readouts recompute only
+       * the @p owned ones at their EoM. The jacobian's dependence on the extractors is not inserted into the matrix,
+       * but added to @p dR_dE, one residual-shaped vector per extractor.
+       */
+      void couple_extractors(const Extractors *values, const std::array<bool, Components::count_extractors()> &owned,
+                             std::array<VectorType, Components::count_extractors()> *dR_dE)
+      {
+        coupling = {values, owned, dR_dE};
+      }
+
+      /// extract(), always computing the extractors here, also while coupled.
+      void compute_extractors(Extractors &data, const VectorType &solution, const VariablesVector &variables,
+                              bool search_EoM, bool set_EoM, bool postprocess) const
+      {
         auto EoM = this->EoM;
         auto cell = EoM_cell;
-        if (search_EoM || cell == no_cell()) {
+        const auto *cached = search_EoM ? cached_points(postprocess) : nullptr;
+        if (cached) {
+          EoM = cached->EoM;
+          cell = cached->EoM_cell;
+        } else if (search_EoM || cell == no_cell()) {
           const auto result = locate_EoM(cell, solution, model_EoM(variables), [&](const auto &p, const auto &values) {
             return postprocess ? model.EoM_postprocess(p, values) : p;
           });
@@ -314,9 +364,69 @@ namespace DiFfRG
           EoM_cell = cell;
         }
         derived().prepare_point_evaluation(solution);
-        const auto [x, x_cell] = resolve_extractor_point(EoM, cell, solution);
+        const auto [x, x_cell] =
+            cached ? std::pair(cached->x, cached->x_cell) : resolve_extractor_point(EoM, cell, solution);
+        if (search_EoM && !cached) cache_points(postprocess, EoM, cell, x, x_cell);
         const auto e = derived().evaluate_at(x, x_cell, solution);
         model.extract(data, x, derived().solution_tie(e, nothing, variables));
+      }
+
+      /**
+       * @brief The extractors at the EoM, which is located and stored as by extract_with_jacobian(), also while
+       * coupled; and in @p jacobian their derivative with respect to the dofs of the returned cell, the one they are
+       * evaluated in.
+       */
+      CellIterator compute_extractors_with_jacobian(Extractors &data, FullMatrix<NumberType> &jacobian,
+                                                    const VectorType &solution, const VariablesVector &variables)
+      {
+        constexpr uint n_extr = Components::count_extractors();
+        constexpr uint n_fe = Components::count_fe_functions();
+        const auto *cached = cached_points(true);
+        if (cached) {
+          EoM = cached->EoM;
+          EoM_cell = cached->EoM_cell;
+        } else
+          EoM = locate_EoM(EoM_cell, solution, model_EoM(variables), [&](const auto &p, const auto &values) {
+                  return model.EoM_postprocess(p, values);
+                }).point;
+        derived().prepare_point_evaluation(solution);
+
+        // The extractor jacobian couples to the dofs of the cell the extractors are actually evaluated in, which is
+        // the extractor point's cell, not the EoM's.
+        const auto [x, cell] =
+            cached ? std::pair(cached->x, cached->x_cell) : resolve_extractor_point(EoM, EoM_cell, solution);
+        if (!cached) cache_points(true, EoM, EoM_cell, x, cell);
+
+        const auto e = derived().evaluate_at(x, cell, solution);
+        const auto solution_tuple = derived().solution_tie(e, nothing, variables);
+        model.extract(data, x, solution_tuple);
+
+        FullMatrix<NumberType> j_u(n_extr, n_fe), j_du, j_ddu;
+        model.template jacobian_extractors<0>(j_u, x, solution_tuple);
+        if constexpr (Derived::extractors_see_derivatives) {
+          j_du.reinit(n_extr, n_fe * dim);
+          j_ddu.reinit(n_extr, n_fe * dim * dim);
+          model.template jacobian_extractors<1>(j_du, x, solution_tuple);
+          model.template jacobian_extractors<2>(j_ddu, x, solution_tuple);
+        }
+
+        const auto &fe_v = *e.fe_values;
+        const uint n_dofs = fe_v.get_fe().n_dofs_per_cell();
+        jacobian.reinit(n_extr, n_dofs);
+        for (uint i = 0; i < n_dofs; ++i) {
+          const auto c = fe_v.get_fe().system_to_component_index(i).first;
+          for (uint k = 0; k < n_extr; ++k) {
+            jacobian(k, i) = j_u(k, c) * fe_v.shape_value_component(i, 0, c);
+            if constexpr (Derived::extractors_see_derivatives)
+              for (uint d1 = 0; d1 < dim; ++d1) {
+                jacobian(k, i) += j_du(k, c * dim + d1) * fe_v.shape_grad_component(i, 0, c)[d1];
+                for (uint d2 = 0; d2 < dim; ++d2)
+                  jacobian(k, i) +=
+                      j_ddu(k, c * dim * dim + d1 * dim + d2) * fe_v.shape_hessian_component(i, 0, c)[d1][d2];
+              }
+          }
+        }
+        return cell;
       }
 
     protected:
@@ -338,9 +448,12 @@ namespace DiFfRG
 
       /// What a derived assembler may shadow; see the class documentation.
       void prepare_point_evaluation(const VectorType &) const {}
-      auto extractor_sample(const VectorType &solution) const
+      const SolutionSample<dim, NumberType> &extractor_sample(const VectorType &solution) const
       {
-        return make_solution_sample(solution, dof_handler, mapping);
+        if (dof_handler.get_fe().degree > 0 && !centre_shapes.describes(dof_handler, mapping))
+          centre_shapes.build(dof_handler, mapping);
+        return sample_cache.fill(dof_handler, mapping, dof_handler.get_fe().n_components(),
+                                 CellCentreReadout<dim, VectorType>(solution, dof_handler, mapping, &centre_shapes));
       }
       static constexpr bool extractors_see_derivatives = true;
 
@@ -350,6 +463,7 @@ namespace DiFfRG
        */
       void reinit_common()
       {
+        forget_time_cache();
         EoM_cell = old_extractor_cell = no_cell();
         extractor_dof_indices.clear();
         const auto metadata = build_affine_constraint_metadata<Components, dim>(discretization);
@@ -395,13 +509,18 @@ namespace DiFfRG
       /// Model::EoM as a function of (point, values), passing @p variables if the model's EoM reads them.
       auto model_EoM(const VariablesVector &variables) const
       {
-        return [this, &variables](const auto &p, const auto &values) {
+        const auto eom = [this, &variables](const auto &p, const auto &values) {
           if constexpr (EoMReadsVariables<Model, std::decay_t<decltype(p)>, std::decay_t<decltype(values)>,
                                           VariablesVector>)
             return model.EoM(p, values, variables);
           else
             return model.EoM(p, values);
         };
+        // The search may then skip cells without a zero of u_0; see find_direct_eom_candidates.
+        if constexpr (internal::UsesDefaultEoM<Model, dim, dealii::Vector<NumberType>>)
+          return internal::FirstComponentEoM<std::decay_t<decltype(eom)>>{eom};
+        else
+          return eom;
       }
 
       /**
@@ -440,6 +559,10 @@ namespace DiFfRG
           const auto point =
               model.template extractor_point<dim, NumberType>(EoM_point, derived().extractor_sample(solution));
           if (point == EoM_point) return {EoM_point, EoM_point_cell};
+          // The EoM search's cell boxes give deal.II's answer without its linear-time search, if unambiguous.
+          const auto *geometry = eom_cache.source_mesh_geometry.get();
+          if (geometry != nullptr && geometry->locates(dof_handler.get_triangulation(), mapping))
+            if (const auto index = geometry->unique_cell(point)) return {point, geometry->cell(dof_handler, *index)};
           return {point, GridTools::find_active_cell_around_point(dof_handler, point)};
         } else
           return {EoM_point, EoM_point_cell};
@@ -472,11 +595,14 @@ namespace DiFfRG
             // The readout is always at this readout's EoM. The extractors may not be: a model that defines
             // extractor_point reads them elsewhere, and dt_variables must see the same values here as it does
             // during assembly.
-            Extractors extracted{};
+            Extractors extracted = this->coupling.values ? *this->coupling.values : Extractors{};
             if constexpr (Components::count_extractors() > 0) {
               const auto [x, x_cell] = this->resolve_extractor_point(EoM, cell, solution);
               const auto e = this->derived().evaluate_at(x, x_cell, solution);
-              this->model.extract(extracted, x, this->derived().solution_tie(e, this->nothing, variables));
+              Extractors computed{};
+              this->model.extract(computed, x, this->derived().solution_tie(e, this->nothing, variables));
+              for (size_t k = 0; k < computed.size(); ++k)
+                if (this->coupling.owned[k]) extracted[k] = computed[k];
             }
             outputter(data_out, EoM,
                       this->derived().solution_tie(readout_solution, std::as_const(extracted), variables));
@@ -496,56 +622,45 @@ namespace DiFfRG
        */
       bool extract_with_jacobian(Extractors &data, const VectorType &solution, const VariablesVector &variables)
       {
-        constexpr uint n_extr = Components::count_extractors();
-        constexpr uint n_fe = Components::count_fe_functions();
-        EoM = locate_EoM(EoM_cell, solution, model_EoM(variables), [&](const auto &p, const auto &values) {
-                return model.EoM_postprocess(p, values);
-              }).point;
-        derived().prepare_point_evaluation(solution);
-
-        // The extractor jacobian couples to the dofs of the cell the extractors are actually evaluated in, which is
-        // the extractor point's cell, not the EoM's. any_of: if any rank needs the collective sparsity rebuild,
-        // every rank must enter it.
-        const auto [x, cell] = resolve_extractor_point(EoM, EoM_cell, solution);
+        if (coupling.values) {
+          data = *coupling.values;
+          return false;
+        }
+        const auto cell = compute_extractors_with_jacobian(data, extractor_jacobian, solution, variables);
+        // any_of: if any rank needs the collective sparsity rebuild, every rank must enter it.
         const bool new_cell = MPI::any_of(discretization.get_communicator(), old_extractor_cell != cell);
         old_extractor_cell = cell;
-
-        const auto e = derived().evaluate_at(x, cell, solution);
-        const auto solution_tuple = derived().solution_tie(e, nothing, variables);
-        model.extract(data, x, solution_tuple);
-
-        const auto &fe_v = *e.fe_values;
-        const uint n_dofs = fe_v.get_fe().n_dofs_per_cell();
         if (new_cell) {
-          extractor_dof_indices.resize(n_dofs);
+          extractor_dof_indices.resize(extractor_jacobian.n());
           cell->get_dof_indices(extractor_dof_indices);
           derived().rebuild_jacobian_sparsity();
         }
-
-        FullMatrix<NumberType> j_u(n_extr, n_fe), j_du, j_ddu;
-        model.template jacobian_extractors<0>(j_u, x, solution_tuple);
-        if constexpr (Derived::extractors_see_derivatives) {
-          j_du.reinit(n_extr, n_fe * dim);
-          j_ddu.reinit(n_extr, n_fe * dim * dim);
-          model.template jacobian_extractors<1>(j_du, x, solution_tuple);
-          model.template jacobian_extractors<2>(j_ddu, x, solution_tuple);
-        }
-
-        extractor_jacobian.reinit(n_extr, n_dofs);
-        for (uint i = 0; i < n_dofs; ++i) {
-          const auto c = fe_v.get_fe().system_to_component_index(i).first;
-          for (uint k = 0; k < n_extr; ++k) {
-            extractor_jacobian(k, i) = j_u(k, c) * fe_v.shape_value_component(i, 0, c);
-            if constexpr (Derived::extractors_see_derivatives)
-              for (uint d1 = 0; d1 < dim; ++d1) {
-                extractor_jacobian(k, i) += j_du(k, c * dim + d1) * fe_v.shape_grad_component(i, 0, c)[d1];
-                for (uint d2 = 0; d2 < dim; ++d2)
-                  extractor_jacobian(k, i) +=
-                      j_ddu(k, c * dim * dim + d1 * dim + d2) * fe_v.shape_hessian_component(i, 0, c)[d1][d2];
-              }
-          }
-        }
         return new_cell;
+      }
+
+      /**
+       * @brief Add one cell's \f$\partial R / \partial E\f$ (@p cell_dR_dE: cell dofs x extractors) to the @p jacobian,
+       * through the extractors' dependence on the dofs of their cell; or, while coupled, to the coupling's dR/dE
+       * vectors (see couple_extractors()). @p buffer is scratch space.
+       */
+      template <typename Matrix>
+      void add_extractor_dependence(const FullMatrix<NumberType> &cell_dR_dE,
+                                    const std::vector<types::global_dof_index> &dofs, FullMatrix<NumberType> &buffer,
+                                    Matrix &jacobian) const
+      {
+        const auto &constraints = discretization.get_constraints();
+        if (coupling.values) {
+          dealii::Vector<NumberType> column(dofs.size());
+          for (uint e = 0; e < cell_dR_dE.n(); ++e) {
+            for (uint i = 0; i < dofs.size(); ++i)
+              column(i) = cell_dR_dE(i, e);
+            constraints.distribute_local_to_global(column, dofs, (*coupling.dR_dE)[e]);
+          }
+          return;
+        }
+        buffer.reinit(dofs.size(), extractor_dof_indices.size());
+        cell_dR_dE.mmult(buffer, extractor_jacobian);
+        constraints.distribute_local_to_global(buffer, dofs, extractor_dof_indices, jacobian);
       }
 
       static double average(const std::vector<double> &t)
@@ -577,9 +692,52 @@ namespace DiFfRG
       mutable std::optional<Point<dim>> EoM_minimum_guess;
       /// Mesh-dependent interpolation weights of the direct vector readout.
       mutable EoMStateCache<dim, NumberType> eom_cache;
+      /// The mesh part of extractor_sample(), refilled with each solution.
+      mutable SolutionSampleCache<dim, NumberType> sample_cache;
+      mutable CellCentreShapes<dim> centre_shapes;
+
+      /// The EoM and extractor point of the first search at the current time, for EoM_cache_per_time.
+      struct TimeCachedPoints {
+        double t;
+        Point<dim> EoM;
+        CellIterator EoM_cell;
+        Point<dim> x;
+        CellIterator x_cell;
+      };
+      /// The time of the last set_time(), if any.
+      std::optional<double> time;
+      /// Indexed by whether EoM_postprocess was applied.
+      mutable std::array<std::optional<TimeCachedPoints>, 2> time_cache;
+
+      /// The cached points for the current time, or nullptr when caching is off or they belong to another search.
+      const TimeCachedPoints *cached_points(const bool postprocess) const
+      {
+        const auto &cached = time_cache[postprocess];
+        if (!EoM_config.cache_per_time || !time || !cached || cached->t != *time) return nullptr;
+        return &*cached;
+      }
+
+      void forget_time_cache() const { time_cache = {}; }
+
+      void cache_points(const bool postprocess, const Point<dim> &EoM_point, const CellIterator &EoM_point_cell,
+                        const Point<dim> &x, const CellIterator &x_cell) const
+      {
+        if (EoM_config.cache_per_time && time)
+          time_cache[postprocess] = TimeCachedPoints{*time, EoM_point, EoM_point_cell, x, x_cell};
+      }
       /// d(extractors)/d(dofs of extractor_dof_indices), from extract_with_jacobian().
       FullMatrix<NumberType> extractor_jacobian;
       std::vector<types::global_dof_index> extractor_dof_indices;
+      /// See couple_extractors().
+      struct {
+        const Extractors *values = nullptr;
+        std::array<bool, Components::count_extractors()> owned = [] {
+          std::array<bool, Components::count_extractors()> all;
+          all.fill(true);
+          return all;
+        }();
+        std::array<VectorType, Components::count_extractors()> *dR_dE = nullptr;
+      } coupling;
 
       get_type::SparsityPattern<SparseMatrixType> sparsity_pattern_mass;
       get_type::SparsityPattern<SparseMatrixType> sparsity_pattern_jacobian;

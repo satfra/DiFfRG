@@ -54,6 +54,30 @@
   assemble or write out; before, such a model had to cache them in mutable state from `extract()`, which runs
   after the EoM search, so its EoM lagged one call behind. The EoM functions given to `readouts_multiple` may
   take them as well. `AbstractAssembler::needs_restart` takes the variables as a third argument.
+- **Added:** `/discretization/EoM_cache_per_time` (default `false`). When set, the assemblers locate the EoM and
+  the extractor point once per time passed to `set_time()` and reuse them for all further residuals and jacobians
+  at that time (e.g. the Newton iterations of one implicit step); the extractors are still read from each state.
+  A new time, `reinit()`, a restart requested by `needs_restart` and loading a model state search afresh.
+- The EoM search and the extractor sample are faster, with the same results. Point location and candidate ranking
+  use an R-tree of the cell boxes (1D: the cells in order) instead of deal.II's linear-time searches, at a cost
+  independent of the grading (a 1D KT residual with 16k cells: EoM search 1.1 s -> 2 ms); with the default model
+  EoM (u_0) the candidate search skips Q1 cells in which u_0 has no zero; the ranking integrals run in parallel and
+  share their pieces in 1D (equal up to roundoff); the averaged readout of a DG state of degree >= 1 and the cells,
+  centres and order of the extractor sample are kept with the mesh, and DG0/FV sample values are read from the
+  dofs. Extract of a 1D KT residual with an `extractor_point` on a strongly graded 16k-cell grid: 4.7 ms -> 1.3 ms
+  (CG Q1 8.1 -> 1.4 ms, DG Q1 12.3 -> 2.6 ms).
+- **Added:** FE functions on several grids (`discretization/multimesh/`, documentation page "Several grids").
+  `Split::Discretization`/`Split::Assembler` put the fields of one unchanged model on grids of their own, e.g. u on
+  a fine and h on a coarse mesh, each with its own scheme (CG, DG, KT); a field is read on another grid as its
+  cell-wise L2 projection onto that grid (a KT field: of its linear reconstruction), and the jacobian couples the
+  grids exactly. On a KT grid, the fields of other grids get a wave-speed block of their own.
+  `Composite::Assembler` couples models on unrelated grids through shared extractors (`owned_extractors`) and
+  variables. Both build on
+  `MultiMesh::Assembler`, which works with every timestepper and with snapshots (serial, fixed meshes); the grids
+  may differ in dimension. Supporting changes: `BatchOutput::requested_component(c)` tells a model which
+  components the assembler reads; `SnapshotSpatialState::parts` holds the states of further grids (optional
+  `grids` group in the snapshot file); `OutputFrame::fields<d>(name)` writes a field series on a mesh of another
+  dimension than the session's; the Python FE readers (`get_fem_from_hdf5`, ...) take a `series` argument.
 - **Added:** interpolator `update()` with unchanged spline data returns without rebuilding or copying, and every
   data change advances a process-wide epoch (`physics/interpolation/data_epoch.hh`).
 - **Added:** compile definition `DIFFRG_MATSUBARA_SIGN_LOOP` evaluates the +-frequency pair as a loop, halving the

@@ -15,17 +15,21 @@
 #include <deal.II/fe/fe_q.h>
 #include <deal.II/fe/fe_system.h>
 #include <deal.II/fe/fe_values.h>
+#include <deal.II/fe/mapping_cartesian.h>
 #include <deal.II/fe/mapping_q1.h>
 #include <deal.II/grid/grid_tools.h>
+#include <deal.II/grid/grid_tools_cache.h>
 #include <deal.II/grid/grid_tools_geometry.h>
 #include <deal.II/lac/affine_constraints.h>
 #include <deal.II/lac/dynamic_sparsity_pattern.h>
 #include <deal.II/lac/sparse_matrix.h>
 #include <deal.II/lac/sparsity_pattern.h>
 #include <deal.II/numerics/fe_field_function.h>
+#include <deal.II/numerics/rtree.h>
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -74,6 +78,17 @@ namespace DiFfRG
   namespace internal
   {
     using namespace dealii;
+
+    /**
+     * @brief An EoM field that is the first state component, (u_0, 0, ..., 0): def::AbstractModel's default EoM.
+     * The candidate search then skips cells in which u_0 provably has no zero.
+     */
+    template <typename EoMFUN> struct FirstComponentEoM : EoMFUN {
+      using EoMFUN::operator();
+    };
+    template <typename EoMFUN> inline constexpr bool is_first_component_eom = false;
+    template <typename EoMFUN> inline constexpr bool is_first_component_eom<FirstComponentEoM<EoMFUN>> = true;
+
     template <int dim>
     dealii::Point<dim> get_origin(const dealii::DoFHandler<dim> &dof_handler,
                                   typename dealii::DoFHandler<dim>::cell_iterator &EoM_cell)
@@ -121,10 +136,305 @@ namespace DiFfRG
           &target_dof_handler.get_triangulation(), source_cell->level(), source_cell->index(), &target_dof_handler);
     }
 
+    /**
+     * @brief Cell boxes of a triangulation, kept across EoM searches.
+     *
+     * They replace deal.II's linear-time point searches without changing their answers: a point is located here
+     * only if a single cell can contain it within deal.II's tolerance; otherwise deal.II decides. Like deal.II,
+     * location ignores artificial cells. A parallel::shared::Triangulation without artificial cells, as the
+     * DiFfRG meshes use, has the same cells on every rank and hence gives the same answers on every rank.
+     */
+    template <int dim> class EoMMeshGeometry
+    {
+    public:
+      using Box = std::pair<dealii::Point<dim>, dealii::Point<dim>>;
+
+      explicit EoMMeshGeometry(const dealii::Triangulation<dim> &triangulation)
+          : triangulation(&triangulation), boxes(triangulation.n_active_cells()), cells(boxes.size()),
+            hanging_nodes(triangulation.dealii::Triangulation<dim>::has_hanging_nodes()), vertex_cache(triangulation)
+      {
+        for (const auto &cell : triangulation.active_cell_iterators()) {
+          const auto index = cell->active_cell_index();
+          cells[index] = {cell->level(), cell->index()};
+          if (cell->is_artificial()) {
+            artificial.resize(boxes.size(), false);
+            artificial[index] = true;
+          }
+          auto &[lo, hi] = boxes[index];
+          lo = hi = cell->vertex(0);
+          for (const auto v : cell->vertex_indices())
+            for (uint d = 0; d < dim; ++d) {
+              lo[d] = std::min(lo[d], cell->vertex(v)[d]);
+              hi[d] = std::max(hi[d], cell->vertex(v)[d]);
+            }
+          // Location by boxes needs every cell to be its box: lexicographic hypercube vertices.
+          cells_are_boxes = cells_are_boxes && cell->reference_cell().is_hyper_cube();
+          for (const auto v : cell->vertex_indices())
+            for (uint d = 0; d < dim; ++d)
+              cells_are_boxes =
+                  cells_are_boxes && hi[d] > lo[d] && cell->vertex(v)[d] == ((v >> d) & 1u ? hi[d] : lo[d]);
+          for (uint d = 0; d < dim; ++d) {
+            faces[d].push_back(lo[d]);
+            faces[d].push_back(hi[d]);
+            scale = std::max({scale, std::abs(lo[d]), std::abs(hi[d])});
+          }
+        }
+        for (auto &coordinates : faces) {
+          std::sort(coordinates.begin(), coordinates.end());
+          coordinates.erase(std::unique(coordinates.begin(), coordinates.end()), coordinates.end());
+        }
+        // The boxes widened beyond every margin used below (near() and the path slabs of eom_path_work).
+        std::vector<std::pair<dealii::BoundingBox<dim>, uint>> leaves;
+        leaves.reserve(boxes.size());
+        for (uint i = 0; i < boxes.size(); ++i) {
+          if (!artificial.empty() && artificial[i]) continue;
+          auto [lo, hi] = boxes[i];
+          for (uint d = 0; d < dim; ++d) {
+            const double margin = 1e-5 * (hi[d] - lo[d]) + 2048. * std::numeric_limits<double>::epsilon() * scale;
+            lo[d] -= margin;
+            hi[d] += margin;
+          }
+          leaves.emplace_back(dealii::BoundingBox<dim>(std::make_pair(lo, hi)), i);
+        }
+        tree = dealii::pack_rtree(leaves);
+        if constexpr (dim == 1) {
+          // Sorted by their lower edges, 1D cells tile the line: each overlaps at most its two neighbours.
+          by_lower_edge.resize(boxes.size());
+          std::iota(by_lower_edge.begin(), by_lower_edge.end(), 0u);
+          std::stable_sort(by_lower_edge.begin(), by_lower_edge.end(),
+                           [&](const uint a, const uint b) { return boxes[a].first[0] < boxes[b].first[0]; });
+          lower_edges.resize(boxes.size());
+          upper_edges.resize(boxes.size());
+          tiles = artificial.empty();
+          for (uint k = 0; k < boxes.size(); ++k) {
+            const auto &[lo, hi] = boxes[by_lower_edge[k]];
+            lower_edges[k] = lo[0];
+            upper_edges[k] = hi[0];
+            tiles = tiles && (k == 0 || upper_edges[k - 1] <= lo[0]);
+            max_near_margin = std::max(max_near_margin, near_margin(by_lower_edge[k], 0));
+          }
+        }
+        connection = triangulation.signals.any_change.connect([this]() { stale = true; });
+      }
+
+      bool describes(const dealii::Triangulation<dim> &other) const
+      {
+        return !stale && connection.connected() && triangulation == &other && boxes.size() == other.n_active_cells();
+      }
+
+      /// Whether points on @p other, mapped by @p mapping, can be located by their boxes.
+      bool locates(const dealii::Triangulation<dim> &other, const dealii::Mapping<dim> &mapping) const
+      {
+        return cells_are_boxes && describes(other) &&
+               (dynamic_cast<const dealii::MappingQ1<dim> *>(&mapping) != nullptr ||
+                dynamic_cast<const dealii::MappingCartesian<dim> *>(&mapping) != nullptr);
+      }
+
+      /// Sorted, distinct cell box coordinates in direction @p d.
+      const std::vector<double> &face_coordinates(const uint d) const { return faces[d]; }
+
+      /**
+       * Every non-artificial cell whose box, widened by 1e-5 of its widths plus 2048 epsilon of the coordinate
+       * scale, intersects [@p lo, @p hi]: a superset of the cells near() any point there, in no particular order.
+       */
+      template <typename Visitor>
+      void visit_near(const dealii::Point<dim> &lo, const dealii::Point<dim> &hi, const Visitor &visit) const
+      {
+        const dealii::BoundingBox<dim> query(std::make_pair(lo, hi));
+        for (auto it = tree.qbegin(boost::geometry::index::intersects(query)); it != tree.qend(); ++it)
+          visit(it->second);
+      }
+
+      /// As visit_near, for the cells whose widened box meets the segment from @p a to @p b.
+      template <typename Visitor>
+      void visit_along(const dealii::Point<dim> &a, const dealii::Point<dim> &b, const Visitor &visit) const
+      {
+        const boost::geometry::model::segment<dealii::Point<dim>> segment(a, b);
+        for (auto it = tree.qbegin(boost::geometry::index::intersects(segment)); it != tree.qend(); ++it)
+          visit(it->second);
+      }
+
+      /// Cell @p i is not artificial and its box, widened beyond deal.II's unit-cell tolerance, contains @p p.
+      bool near(const uint i, const dealii::Point<dim> &p) const
+      {
+        if (!artificial.empty() && artificial[i]) return false;
+        for (uint d = 0; d < dim; ++d) {
+          const double margin = near_margin(i, d);
+          if (p[d] < boxes[i].first[d] - margin || p[d] > boxes[i].second[d] + margin) return false;
+        }
+        return true;
+      }
+
+      bool contains(const uint i, const dealii::Point<dim> &p) const
+      {
+        for (uint d = 0; d < dim; ++d)
+          if (p[d] < boxes[i].first[d] || p[d] > boxes[i].second[d]) return false;
+        return true;
+      }
+
+      /// The only cell near @p p, if it also contains @p p. Then no other cell is within deal.II's tolerance.
+      std::optional<uint> unique_cell(const dealii::Point<dim> &p) const
+      {
+        if constexpr (dim == 1)
+          if (tiles) {
+            const auto above = std::upper_bound(lower_edges.begin(), lower_edges.end(), p[0]);
+            return unique_cell_at_rank(p, above == lower_edges.begin() ? 0 : above - lower_edges.begin() - 1);
+          }
+        return unique_cell_in_tree(p);
+      }
+
+      /**
+       * unique_cell for increasing points: @p rank, 0 for the first point, follows the cells in their order along
+       * the line, so a sweep costs one step per cell. Other dimensions use unique_cell.
+       */
+      std::optional<uint> unique_cell_sweeping(const dealii::Point<dim> &p, size_t &rank) const
+      {
+        if constexpr (dim == 1)
+          if (tiles) {
+            while (rank + 1 < lower_edges.size() && lower_edges[rank + 1] <= p[0])
+              ++rank;
+            return unique_cell_at_rank(p, rank);
+          }
+        return unique_cell(p);
+      }
+
+      const Box &box(const uint i) const { return boxes[i]; }
+      /// The largest coordinate magnitude of the mesh, for roundoff margins.
+      double coordinate_scale() const { return scale; }
+
+      template <typename MeshType>
+      typename MeshType::active_cell_iterator cell(const MeshType &mesh, const uint i) const
+      {
+        if constexpr (std::is_same_v<MeshType, dealii::Triangulation<dim>>)
+          return typename MeshType::active_cell_iterator(&mesh, cells[i].first, cells[i].second);
+        else
+          return typename MeshType::active_cell_iterator(&mesh.get_triangulation(), cells[i].first, cells[i].second,
+                                                         &mesh);
+      }
+
+      bool has_hanging_nodes() const { return hanging_nodes; }
+      const auto &vertex_to_cells() const { return vertex_cache.get_vertex_to_cell_map(); }
+
+    private:
+      double near_margin(const uint i, const uint d) const
+      {
+        return 1e-8 * (boxes[i].second[d] - boxes[i].first[d]) + 64. * std::numeric_limits<double>::epsilon() * scale;
+      }
+
+      std::optional<uint> unique_cell_in_tree(const dealii::Point<dim> &p) const
+      {
+        std::optional<uint> found;
+        bool ambiguous = false;
+        visit_near(p, p, [&](const uint i) {
+          if (ambiguous || !near(i, p)) return;
+          if (found) ambiguous = true;
+          found = i;
+        });
+        if (ambiguous || !found || !contains(*found, p)) return std::nullopt;
+        return found;
+      }
+
+      /// unique_cell in 1D, given the rank of a cell whose lower edge is the last one at or below @p p (or 0).
+      std::optional<uint> unique_cell_at_rank(const dealii::Point<dim> &p, const size_t rank) const
+      {
+        const size_t first = rank > 0 ? rank - 1 : 0, last = std::min(rank + 1, lower_edges.size() - 1);
+        // Tiling: cells of lower rank end at or below upper_edges[first - 1], cells of higher rank start at or
+        // above lower_edges[last + 1]. Beyond twice the largest margin of near() they cannot be near p.
+        const bool clear_below = first == 0 || p[0] - upper_edges[first - 1] > 2. * max_near_margin;
+        const bool clear_above = last + 1 >= lower_edges.size() || lower_edges[last + 1] - p[0] > 2. * max_near_margin;
+        if (!clear_below || !clear_above) return unique_cell_in_tree(p);
+        std::optional<uint> found;
+        for (size_t k = first; k <= last; ++k)
+          if (near(by_lower_edge[k], p)) {
+            if (found) return std::nullopt;
+            found = by_lower_edge[k];
+          }
+        if (!found || !contains(*found, p)) return std::nullopt;
+        return found;
+      }
+
+      const dealii::Triangulation<dim> *triangulation;
+      std::vector<Box> boxes;
+      std::vector<std::pair<int, int>> cells;
+      /// Empty if no cell is artificial.
+      std::vector<bool> artificial;
+      std::array<std::vector<double>, dim> faces;
+      dealii::RTree<std::pair<dealii::BoundingBox<dim>, uint>> tree;
+      /// 1D: the cells in the order of their lower edges, those edges, their upper edges, and whether they tile.
+      std::vector<uint> by_lower_edge;
+      std::vector<double> lower_edges, upper_edges;
+      bool tiles = false;
+      double max_near_margin = 0.;
+      double scale = 0.;
+      bool cells_are_boxes = true;
+      bool hanging_nodes;
+      dealii::GridTools::Cache<dim> vertex_cache;
+      bool stale = false;
+      boost::signals2::scoped_connection connection;
+    };
+
+    /// The cell GridTools::find_active_cell_around_point(mapping, mesh, p) returns, found by box where unambiguous.
+    template <int dim, typename MeshType>
+    std::pair<typename MeshType::active_cell_iterator, dealii::Point<dim>>
+    locate_eom_cell(const dealii::Mapping<dim> &mapping, const MeshType &mesh, const dealii::Point<dim> &p,
+                    const EoMMeshGeometry<dim> *geometry)
+    {
+      if (geometry != nullptr && geometry->locates(mesh.get_triangulation(), mapping))
+        if (const auto index = geometry->unique_cell(p)) {
+          const auto cell = geometry->cell(mesh, *index);
+          return {cell, mapping.transform_real_to_unit_cell(cell, p)};
+        }
+      return dealii::GridTools::find_active_cell_around_point(mapping, mesh, p);
+    }
+
+    /// GridTools::find_all_active_cells_around_point(mapping, dofs, p), without its linear-time vertex searches.
+    template <int dim>
+    std::vector<std::pair<typename dealii::DoFHandler<dim>::active_cell_iterator, dealii::Point<dim>>>
+    eom_cells_around_point(const dealii::Mapping<dim> &mapping, const dealii::DoFHandler<dim> &dofs,
+                           const dealii::Point<dim> &p, const EoMMeshGeometry<dim> *geometry)
+    {
+      constexpr double tolerance = 1e-10; // deal.II's default
+      const auto first = locate_eom_cell(mapping, dofs, p, geometry);
+      if (first.first == dofs.end()) return {};
+      const auto &triangulation = dofs.get_triangulation();
+      // Without hanging nodes the cached vertex-to-cell map equals deal.II's per-vertex search.
+      if (geometry == nullptr || !geometry->locates(triangulation, mapping) || geometry->has_hanging_nodes())
+        return dealii::GridTools::find_all_active_cells_around_point(mapping, dofs, p, tolerance, first);
+      const std::pair<typename dealii::Triangulation<dim>::active_cell_iterator, dealii::Point<dim>> first_cell{
+          typename dealii::Triangulation<dim>::active_cell_iterator(&triangulation, first.first->level(),
+                                                                    first.first->index()),
+          first.second};
+      const auto found = dealii::GridTools::find_all_active_cells_around_point(
+          mapping, triangulation, p, tolerance, first_cell, &geometry->vertex_to_cells());
+      std::vector<std::pair<typename dealii::DoFHandler<dim>::active_cell_iterator, dealii::Point<dim>>> out;
+      out.reserve(found.size());
+      for (const auto &[cell, unit_point] : found)
+        out.emplace_back(
+            typename dealii::DoFHandler<dim>::active_cell_iterator(&triangulation, cell->level(), cell->index(), &dofs),
+            unit_point);
+      return out;
+    }
+
+    /// The cached geometry of @p triangulation, rebuilt when the mesh changed; a call-local one without a cache.
+    template <int dim>
+    std::shared_ptr<const EoMMeshGeometry<dim>> eom_mesh_geometry(const dealii::Triangulation<dim> &triangulation,
+                                                                  std::shared_ptr<EoMMeshGeometry<dim>> *cached)
+    {
+      if (cached == nullptr) return std::make_shared<const EoMMeshGeometry<dim>>(triangulation);
+      if (!*cached || !(*cached)->describes(triangulation))
+        *cached = std::make_shared<EoMMeshGeometry<dim>>(triangulation);
+      return *cached;
+    }
+
     template <int dim, typename NumberType> struct ContinuousEoMGeometry;
-    /// Per-assembler vector interpolation geometry. Contains no scalar field or factorization.
+    template <int dim, typename NumberType> struct AveragedEoMGeometry;
+    /// Per-assembler vector interpolation and cell geometry. Contains no scalar field or factorization.
     template <int dim, typename NumberType> struct EoMStateCache {
       std::shared_ptr<ContinuousEoMGeometry<dim, NumberType>> eom_geometry;
+      /// The same for a discontinuous state of degree >= 1.
+      std::shared_ptr<AveragedEoMGeometry<dim, NumberType>> averaged_geometry;
+      /// Cell boxes of the source mesh, and of its serial mirror when a reconstructed state lives there.
+      std::shared_ptr<EoMMeshGeometry<dim>> source_mesh_geometry, mirror_mesh_geometry;
     };
     template <int dim, typename VectorType> class LocalSolution
     {
@@ -290,7 +600,8 @@ namespace DiFfRG
 
       void vector_value(const dealii::Point<dim> &point, dealii::Vector<NumberType> &out) const
       {
-        out = 0.;
+        // Not out = 0: deal.II dispatches that through its parallel vector machinery, slow for a few entries.
+        std::fill(out.begin(), out.end(), NumberType(0));
         if (!dg0) {
           const auto *element = tensor_element;
           if (tensor_power_readout) {
@@ -320,12 +631,8 @@ namespace DiFfRG
             }
           } else if (native_values.empty()) {
             fe_function->vector_value(point, out);
-          } else {
-            const auto unit_point = native_mapping.transform_real_to_unit_cell(native_cell, point);
-            for (uint i = 0; i < native_values.size(); ++i)
-              out[native_fe.system_to_component_index(i).first] +=
-                  native_values[i] * native_fe.shape_value(i, unit_point);
-          }
+          } else
+            add_native_value(native_mapping.transform_real_to_unit_cell(native_cell, point), out);
           return;
         }
         for (uint c = 0; c < n_components; ++c) {
@@ -337,7 +644,23 @@ namespace DiFfRG
 
       bool has_full_rank() const { return full_rank; }
 
+      /// Whether vector_value maps the point to the unit cell and sums the element's shape functions there.
+      bool native_readout() const { return !dg0 && !tensor_readout && !native_values.empty(); }
+
+      /// vector_value at the point with unit-cell coordinates @p unit_point, for a native readout.
+      void native_value(const dealii::Point<dim> &unit_point, dealii::Vector<NumberType> &out) const
+      {
+        std::fill(out.begin(), out.end(), NumberType(0));
+        add_native_value(unit_point, out);
+      }
+
     private:
+      void add_native_value(const dealii::Point<dim> &unit_point, dealii::Vector<NumberType> &out) const
+      {
+        for (uint i = 0; i < native_values.size(); ++i)
+          out[native_fe.system_to_component_index(i).first] += native_values[i] * native_fe.shape_value(i, unit_point);
+      }
+
       template <uint count> void evaluate_power(const dealii::Point<dim> &point, dealii::Vector<NumberType> &out) const
       {
         constexpr uint capacity = [] {
@@ -596,6 +919,100 @@ namespace DiFfRG
       boost::signals2::scoped_connection connection;
     };
 
+    /**
+     * @brief The mesh part of the averaged Q_p readout of a discontinuous degree-p state, as reconstruct_eom_state
+     * builds it without a cache: the continuous DoFs, the target DoFs and the unit coordinates of their support
+     * points in every source cell, the contribution counts and the hanging-node constraints. apply() repeats the
+     * uncached arithmetic exactly.
+     */
+    template <int dim, typename NumberType> struct AveragedEoMGeometry {
+      std::shared_ptr<dealii::FiniteElement<dim>> finite_element;
+      std::shared_ptr<dealii::DoFHandler<dim>> dof_handler;
+
+      AveragedEoMGeometry(const dealii::DoFHandler<dim> &source, const dealii::Mapping<dim> &mapping)
+          : source_address(&source), triangulation_address(&source.get_triangulation()), mapping_address(&mapping),
+            source_fe(source.get_fe().get_name())
+      {
+        const uint components = source.get_fe().n_components();
+        scalar_fe = std::make_unique<dealii::FE_Q<dim>>(std::max(1u, source.get_fe().degree));
+        finite_element = std::make_shared<dealii::FESystem<dim>>(*scalar_fe, components);
+        // Never distribute new DoFs on a parallel mesh: this search can run on rank zero alone.
+        dof_handler = std::make_shared<dealii::DoFHandler<dim>>(serial_mirror(source.get_triangulation()));
+        dof_handler->distribute_dofs(*finite_element);
+        contributions.assign(dof_handler->n_dofs(), 0);
+        std::vector<dealii::types::global_dof_index> dofs(finite_element->n_dofs_per_cell());
+        for (const auto &cell : source.active_cell_iterators()) {
+          cells.push_back(cell);
+          for (const auto &p : scalar_fe->get_unit_support_points()) {
+            const auto real = mapping.transform_unit_to_real_cell(cell, p);
+            points.push_back(real);
+            unit_points.push_back(mapping.transform_real_to_unit_cell(cell, real));
+          }
+          matching_dof_cell(*dof_handler, cell)->get_dof_indices(dofs);
+          for (uint i = 0; i < dofs.size(); ++i) {
+            target_dofs.push_back(dofs[i]);
+            ++contributions[dofs[i]];
+          }
+        }
+        dealii::DoFTools::make_hanging_node_constraints(*dof_handler, constraints);
+        constraints.close();
+        connection = source.get_triangulation().signals.any_change.connect([this]() { stale = true; });
+      }
+
+      bool describes(const dealii::DoFHandler<dim> &source, const dealii::Mapping<dim> &other_mapping) const
+      {
+        return !stale && connection.connected() && source_address == &source && mapping_address == &other_mapping &&
+               triangulation_address == &source.get_triangulation() &&
+               cells.size() == source.get_triangulation().n_active_cells() && source_fe == source.get_fe().get_name();
+      }
+
+      /// The state; @p mapping is the one describes() was checked with.
+      template <typename VectorType>
+      ContinuousEoMState<dim, NumberType> apply(const VectorType &sol, const dealii::Mapping<dim> &mapping) const
+      {
+        const auto &source = cells.front()->get_dof_handler();
+        ContinuousEoMState<dim, NumberType> state{finite_element, dof_handler};
+        state.values.reinit(dof_handler->n_dofs());
+        const uint nodes = scalar_fe->n_dofs_per_cell();
+        const typename LocalSolution<dim, VectorType>::TensorReadoutData readout(source.get_fe(), mapping);
+        typename LocalSolution<dim, VectorType>::NativeReadoutScratch scratch;
+        std::vector<dealii::Vector<NumberType>> samples(nodes,
+                                                        dealii::Vector<NumberType>(source.get_fe().n_components()));
+        for (uint c = 0, target = 0; c < cells.size(); ++c) {
+          LocalSolution<dim, VectorType> local(sol, source, mapping, cells[c], &readout, &scratch);
+          state.full_rank = state.full_rank && local.has_full_rank();
+          for (uint node = 0; node < nodes; ++node)
+            if (local.native_readout())
+              local.native_value(unit_points[c * nodes + node], samples[node]);
+            else
+              local.vector_value(points[c * nodes + node], samples[node]);
+          for (uint i = 0; i < finite_element->n_dofs_per_cell(); ++i, ++target) {
+            const auto [component, node] = finite_element->system_to_component_index(i);
+            state.values[target_dofs[target]] += samples[node][component];
+          }
+        }
+        for (uint i = 0; i < state.values.size(); ++i)
+          state.values[i] /= contributions[i];
+        constraints.distribute(state.values);
+        return state;
+      }
+
+    private:
+      using Iterator = typename dealii::DoFHandler<dim>::active_cell_iterator;
+      const void *source_address;
+      const void *triangulation_address;
+      const void *mapping_address;
+      std::string source_fe;
+      std::unique_ptr<dealii::FE_Q<dim>> scalar_fe;
+      std::vector<Iterator> cells;
+      std::vector<dealii::Point<dim>> points, unit_points;
+      std::vector<dealii::types::global_dof_index> target_dofs;
+      std::vector<uint> contributions;
+      dealii::AffineConstraints<NumberType> constraints;
+      bool stale = false;
+      boost::signals2::scoped_connection connection;
+    };
+
     template <int dim, typename VectorType>
     ContinuousEoMState<dim, typename VectorType::value_type>
     reconstruct_eom_state(const VectorType &sol, const dealii::DoFHandler<dim> &source,
@@ -608,6 +1025,11 @@ namespace DiFfRG
         if (!cache->eom_geometry || !cache->eom_geometry->describes(source, mapping))
           cache->eom_geometry = std::make_shared<ContinuousEoMGeometry<dim, NumberType>>(source, mapping);
         return cache->eom_geometry->apply(sol);
+      }
+      if (cache != nullptr) {
+        if (!cache->averaged_geometry || !cache->averaged_geometry->describes(source, mapping))
+          cache->averaged_geometry = std::make_shared<AveragedEoMGeometry<dim, NumberType>>(source, mapping);
+        return cache->averaged_geometry->apply(sol, mapping);
       }
       ContinuousEoMState<dim, NumberType> state;
       const uint components = source.get_fe().n_components();
@@ -853,9 +1275,11 @@ namespace DiFfRG
     std::optional<EoMCandidate<dim>>
     refine_eom_on_polynomial(const EoMCandidate<dim> &coarse, const VectorType &state,
                              const dealii::DoFHandler<dim> &dofs, const dealii::Mapping<dim> &mapping,
-                             const EoMFUN &get_EoM, const Config::EoMConfig &config, const EoMSearchBox<dim> &bounds)
+                             const EoMFUN &get_EoM, const Config::EoMConfig &config, const EoMSearchBox<dim> &bounds,
+                             const EoMMeshGeometry<dim> *geometry = nullptr)
     {
-      auto polynomial = fit_eom_polynomial(state, dofs, mapping, coarse.point, config);
+      auto polynomial = fit_eom_polynomial(state, dofs, mapping, coarse.point, config,
+                                           locate_eom_cell(mapping, dofs, coarse.point, geometry).first);
       if (!polynomial) return std::nullopt;
       using Value = Eigen::Matrix<double, dim, 1>;
       using NumberType = typename VectorType::value_type;
@@ -910,7 +1334,7 @@ namespace DiFfRG
     find_direct_eom_candidates(const VectorType &sol, const dealii::DoFHandler<dim> &dof_handler,
                                const dealii::Mapping<dim> &mapping, const EoMFUN &get_EoM,
                                const Config::EoMConfig &config, const std::optional<dealii::Point<dim>> &initial_guess,
-                               const EoMSearchBox<dim> &bounds)
+                               const EoMSearchBox<dim> &bounds, const EoMMeshGeometry<dim> *geometry = nullptr)
     {
       using Matrix = Eigen::Matrix<double, dim, dim>;
       using Value = Eigen::Matrix<double, dim, 1>;
@@ -926,6 +1350,38 @@ namespace DiFfRG
       for (const auto &cell : dof_handler.active_cell_iterators())
         cells.push_back(cell);
       std::vector<std::vector<LocatedCandidate>> cell_candidates(cells.size());
+      // For the EoM u_0 on Q1 box cells, u_0 is multilinear in each cell and its range is that of its vertex values.
+      // A cell whose range stays beyond the tolerance (with a roundoff margin) has no point with |u_0| <= tolerance,
+      // so no seed there can return a candidate. Cells near a physical bound keep their one-sided candidates.
+      const auto &fe = dof_handler.get_fe();
+      const bool skip_rootless_cells = is_first_component_eom<EoMFUN> && readout.supported &&
+                                       readout.nodes.size() == 2 && readout.nodes.front() == 0. &&
+                                       readout.nodes.back() == 1.;
+      const auto rootless = [&](const Cell &cell, const dealii::Point<dim> &lo, const dealii::Point<dim> &hi,
+                                std::vector<dealii::types::global_dof_index> &indices) {
+        for (uint d = 0; d < dim; ++d) {
+          const double distance_tolerance = eom_boundary_distance_tolerance(lower[d], upper[d]);
+          if (lo[d] - lower[d] <= distance_tolerance || upper[d] - hi[d] <= distance_tolerance) return false;
+        }
+        // Box cells only, as the tensor readout requires; elsewhere the readout extrapolates.
+        const auto origin = cell->vertex(0);
+        for (const auto v : cell->vertex_indices())
+          for (uint d = 0; d < dim; ++d)
+            if (cell->vertex(v)[d] != ((v >> d) & 1u ? cell->vertex(1u << d)[d] : origin[d])) return false;
+        indices.resize(fe.n_dofs_per_cell());
+        cell->get_dof_indices(indices);
+        double minimum = std::numeric_limits<double>::infinity(), maximum = -minimum;
+        for (uint i = 0; i < indices.size(); ++i)
+          if (fe.system_to_component_index(i).first == 0) {
+            const double value = sol[indices[i]];
+            if (!std::isfinite(value)) return false;
+            minimum = std::min(minimum, value);
+            maximum = std::max(maximum, value);
+          }
+        const double margin =
+            (1u << (dim + 8)) * std::numeric_limits<double>::epsilon() * std::max(std::abs(minimum), std::abs(maximum));
+        return minimum - margin > tolerance || maximum + margin < -tolerance;
+      };
       const auto same_root = [&](const auto &point, double position_tolerance, const auto &other) {
         for (uint d = 0; d < dim; ++d)
           if (std::abs(other.point[d] - point[d]) >
@@ -936,6 +1392,7 @@ namespace DiFfRG
       tbb::parallel_for(tbb::blocked_range<size_t>(0, cells.size()), [&](const auto &range) {
         typename LocalSolution<dim, VectorType>::NativeReadoutScratch scratch;
         dealii::Vector<typename VectorType::value_type> point_values(dof_handler.get_fe().n_components());
+        std::vector<dealii::types::global_dof_index> range_indices;
         for (size_t cell_index = range.begin(); cell_index < range.end(); ++cell_index) {
           const auto &cell = cells[cell_index];
           auto &candidates = cell_candidates[cell_index];
@@ -944,6 +1401,7 @@ namespace DiFfRG
           for (uint d = 0; d < dim; ++d)
             intersects = intersects && hi[d] > lo[d];
           if (!intersects) continue;
+          if (skip_rootless_cells && rootless(cell, lo, hi, range_indices)) continue;
           LocalSolution<dim, VectorType> local(sol, dof_handler, mapping, cell, &readout, &scratch);
           const auto field = [&](const dealii::Point<dim> &x) {
             local.vector_value(x, point_values);
@@ -1017,8 +1475,8 @@ namespace DiFfRG
       candidates.erase(
           std::remove_if(candidates.begin(), candidates.end(),
                          [&](auto &candidate) {
-                           for (const auto &[cell, unit_point] : dealii::GridTools::find_all_active_cells_around_point(
-                                    mapping, dof_handler, candidate.point)) {
+                           for (const auto &[cell, unit_point] :
+                                eom_cells_around_point(mapping, dof_handler, candidate.point, geometry)) {
                              (void)unit_point;
                              const auto [lo, hi] = eom_cell_box<dim>(cell, lower, upper);
                              bool intersects = true;
@@ -1050,43 +1508,189 @@ namespace DiFfRG
       return candidates;
     }
 
+    /**
+     * @brief The EoM line integral over each piece [a, b] of the line x(t) = origin + t direction, in its cell:
+     * sum over Gauss points of (b - a) w_q EoM(x(t_q)) . direction, in parallel over the pieces.
+     */
+    template <int dim, typename VectorType, typename EoMFUN>
+    std::vector<double>
+    eom_piece_works(const VectorType &state, const dealii::DoFHandler<dim> &dofs, const dealii::Mapping<dim> &mapping,
+                    const EoMFUN &eom, const std::vector<typename dealii::DoFHandler<dim>::active_cell_iterator> &cells,
+                    const std::vector<std::pair<double, double>> &pieces, const dealii::Point<dim> &origin,
+                    const dealii::Tensor<1, dim> &direction)
+    {
+      const typename LocalSolution<dim, VectorType>::TensorReadoutData readout(dofs.get_fe(), mapping);
+      const dealii::QGauss<1> quadrature(std::max(8u, dofs.get_fe().degree + 2));
+      std::vector<double> works(pieces.size(), 0.);
+      tbb::parallel_for(tbb::blocked_range<size_t>(0, pieces.size()), [&](const auto &range) {
+        typename LocalSolution<dim, VectorType>::NativeReadoutScratch scratch;
+        dealii::Vector<typename VectorType::value_type> values(dofs.get_fe().n_components());
+        for (size_t k = range.begin(); k < range.end(); ++k) {
+          const auto [a, b] = pieces[k];
+          LocalSolution<dim, VectorType> local(state, dofs, mapping, cells[k], &readout, &scratch);
+          double work = 0.;
+          for (unsigned int q = 0; q < quadrature.size(); ++q) {
+            const auto x = origin + (a + (b - a) * quadrature.point(q)[0]) * direction;
+            local.vector_value(x, values);
+            const auto f = eom(x, values);
+            for (unsigned int d = 0; d < dim; ++d)
+              work += (b - a) * quadrature.weight(q) * f[d] * direction[d];
+          }
+          works[k] = work;
+        }
+      });
+      return works;
+    }
+
     /// Direct line work for candidate ordering; never builds or projects onto a scalar FE space.
     template <int dim, typename VectorType, typename EoMFUN>
     double eom_path_work(const VectorType &state, const dealii::DoFHandler<dim> &dofs,
                          const dealii::Mapping<dim> &mapping, const EoMFUN &eom, const EoMSearchBox<dim> &bounds,
-                         const dealii::Point<dim> &point)
+                         const dealii::Point<dim> &point, const EoMMeshGeometry<dim> *geometry = nullptr)
     {
       const auto &[origin, upper] = bounds;
       const auto direction = point - origin;
       if (direction.norm_square() == 0.) return 0.;
-      std::vector<double> cuts{0., 1.};
-      for (const auto &cell : dofs.active_cell_iterators()) {
-        const auto [lo, hi] = eom_cell_box<dim>(cell, origin, upper);
-        for (unsigned int d = 0; d < dim; ++d)
-          if (direction[d] != 0.)
-            for (const double edge : {lo[d], hi[d]}) {
-              const double t = (edge - origin[d]) / direction[d];
-              if (t > 0. && t < 1.) cuts.push_back(t);
-            }
+      std::shared_ptr<const EoMMeshGeometry<dim>> local_geometry;
+      if (geometry == nullptr || !geometry->describes(dofs.get_triangulation())) {
+        local_geometry = eom_mesh_geometry<dim>(dofs.get_triangulation(), nullptr);
+        geometry = local_geometry.get();
       }
+      // Cut at every crossing of a cell box face. Faces outside the path give t <= 0 or t >= 1, as do the physical
+      // bounds, so these are the crossings of all cell boxes clipped to the physical domain.
+      std::vector<double> cuts{0., 1.};
+      for (uint d = 0; d < dim; ++d)
+        if (direction[d] != 0.) {
+          const auto &coordinates = geometry->face_coordinates(d);
+          const auto first = std::lower_bound(coordinates.begin(), coordinates.end(), std::min(origin[d], point[d]));
+          const auto last = std::upper_bound(first, coordinates.end(), std::max(origin[d], point[d]));
+          for (auto edge = first; edge != last; ++edge) {
+            const double t = (*edge - origin[d]) / direction[d];
+            if (t > 0. && t < 1.) cuts.push_back(t);
+          }
+        }
       std::sort(cuts.begin(), cuts.end());
       cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
-      const dealii::QGauss<1> quadrature(std::max(8u, dofs.get_fe().degree + 2));
-      double work = 0.;
-      for (unsigned int i = 1; i < cuts.size(); ++i) {
+      std::vector<std::pair<double, double>> pieces;
+      std::vector<double> middle_parameters;
+      std::vector<dealii::Point<dim>> middles;
+      for (uint i = 1; i < cuts.size(); ++i) {
         const double a = cuts[i - 1], b = cuts[i];
         if (b - a <= 16. * std::numeric_limits<double>::epsilon()) continue;
-        const auto middle = origin + (.5 * (a + b)) * direction;
-        const auto cell = dealii::GridTools::find_active_cell_around_point(mapping, dofs, middle).first;
-        LocalSolution<dim, VectorType> local(state, dofs, mapping, cell);
-        for (unsigned int q = 0; q < quadrature.size(); ++q) {
-          const auto x = origin + (a + (b - a) * quadrature.point(q)[0]) * direction;
-          const auto f = eom(x, local(x));
-          for (unsigned int d = 0; d < dim; ++d)
-            work += (b - a) * quadrature.weight(q) * f[d] * direction[d];
+        pieces.emplace_back(a, b);
+        middle_parameters.push_back(.5 * (a + b));
+        middles.push_back(origin + (.5 * (a + b)) * direction);
+      }
+      // The cell around each midpoint: the only box near it, found by intersecting the path with widened boxes.
+      constexpr int none = -1, ambiguous = -2;
+      std::vector<int> owner(pieces.size(), none);
+      if (geometry->locates(dofs.get_triangulation(), mapping)) {
+        // The path lies in the mesh, so its coordinates are within the coordinate scale and the visited boxes,
+        // widened beyond the slabs below, include every box a slab can find.
+        const double magnitude = geometry->coordinate_scale();
+        geometry->visit_along(origin, point, [&](const uint i) {
+          const auto &[lo, hi] = geometry->box(i);
+          double t_lo = 0., t_hi = 1.;
+          for (uint d = 0; d < dim; ++d) {
+            const double pad = 1e-6 * (hi[d] - lo[d]) + 1024. * std::numeric_limits<double>::epsilon() * magnitude;
+            if (direction[d] == 0.) {
+              if (origin[d] < lo[d] - pad || origin[d] > hi[d] + pad) return;
+              continue;
+            }
+            double t1 = (lo[d] - pad - origin[d]) / direction[d], t2 = (hi[d] + pad - origin[d]) / direction[d];
+            if (t1 > t2) std::swap(t1, t2);
+            t_lo = std::max(t_lo, t1);
+            t_hi = std::min(t_hi, t2);
+          }
+          for (auto k = std::lower_bound(middle_parameters.begin(), middle_parameters.end(), t_lo) -
+                        middle_parameters.begin();
+               k < (long)pieces.size() && middle_parameters[k] <= t_hi; ++k)
+            if (geometry->near(i, middles[k])) owner[k] = owner[k] == none ? int(i) : ambiguous;
+        });
+      }
+      std::vector<typename dealii::DoFHandler<dim>::active_cell_iterator> cells(pieces.size());
+      for (uint k = 0; k < pieces.size(); ++k)
+        cells[k] = owner[k] >= 0 && geometry->contains(owner[k], middles[k])
+                       ? geometry->cell(dofs, owner[k])
+                       : dealii::GridTools::find_active_cell_around_point(mapping, dofs, middles[k]).first;
+      const auto piece_works = eom_piece_works(state, dofs, mapping, eom, cells, pieces, origin, direction);
+      return std::accumulate(piece_works.begin(), piece_works.end(), 0.);
+    }
+
+    /**
+     * @brief eom_path_work for every point of @p points; in 1D in one pass to the farthest point.
+     *
+     * In 1D every path is the same line, so the pieces between cell faces are shared: integrated once in x, summed
+     * up to the last face before each point, plus that point's own last piece. Equal to eom_path_work up to
+     * roundoff, from the parametrisation and the summation order.
+     */
+    template <int dim, typename VectorType, typename EoMFUN>
+    std::vector<double> eom_path_works(const VectorType &state, const dealii::DoFHandler<dim> &dofs,
+                                       const dealii::Mapping<dim> &mapping, const EoMFUN &eom,
+                                       const EoMSearchBox<dim> &bounds, const std::vector<dealii::Point<dim>> &points,
+                                       const EoMMeshGeometry<dim> *geometry)
+    {
+      std::vector<double> works(points.size(), 0.);
+      if constexpr (dim == 1) {
+        if (geometry != nullptr && geometry->locates(dofs.get_triangulation(), mapping)) {
+          const double origin = bounds.first[0];
+          double farthest = origin;
+          for (const auto &point : points)
+            farthest = std::max(farthest, point[0]);
+          if (!(farthest > origin)) return works;
+          // The faces strictly between the origin and the farthest point; a point below the origin uses the
+          // general path.
+          const auto &faces = geometry->face_coordinates(0);
+          std::vector<double> breaks{origin};
+          for (auto it = std::upper_bound(faces.begin(), faces.end(), origin); it != faces.end() && *it < farthest;
+               ++it)
+            breaks.push_back(*it);
+          // Shared pieces between consecutive breaks, then one last piece per point.
+          std::vector<std::pair<double, double>> pieces;
+          for (uint i = 1; i < breaks.size(); ++i)
+            pieces.emplace_back(breaks[i - 1], breaks[i]);
+          const auto shared = pieces.size();
+          std::vector<uint> last_break(points.size());
+          for (uint k = 0; k < points.size(); ++k) {
+            const double x = points[k][0];
+            if (!(x >= origin)) continue;
+            last_break[k] = std::lower_bound(breaks.begin(), breaks.end(), x) - breaks.begin() - 1;
+            if (x > origin) pieces.emplace_back(breaks[last_break[k]], x);
+          }
+          std::vector<typename dealii::DoFHandler<dim>::active_cell_iterator> cells(pieces.size());
+          size_t rank = 0;
+          for (uint k = 0; k < pieces.size(); ++k) {
+            const dealii::Point<1> middle(.5 * (pieces[k].first + pieces[k].second));
+            // The shared pieces increase along the line.
+            const auto index =
+                k < shared ? geometry->unique_cell_sweeping(middle, rank) : geometry->unique_cell(middle);
+            cells[k] = index ? geometry->cell(dofs, *index)
+                             : dealii::GridTools::find_active_cell_around_point(mapping, dofs, middle).first;
+          }
+          dealii::Tensor<1, 1> unit;
+          unit[0] = 1.;
+          const auto piece_works = eom_piece_works(state, dofs, mapping, eom, cells, pieces, dealii::Point<1>(), unit);
+          std::vector<double> prefix(shared + 1, 0.);
+          for (uint i = 0; i < shared; ++i)
+            prefix[i + 1] = prefix[i] + piece_works[i];
+          for (uint k = 0, own = shared; k < points.size(); ++k) {
+            const double x = points[k][0];
+            if (x < origin) {
+              works[k] = eom_path_work(state, dofs, mapping, eom, bounds, points[k], geometry);
+            } else if (x > origin) {
+              const auto &[a, b] = pieces[own];
+              // eom_path_work drops pieces shorter than 16 epsilon of the path.
+              works[k] = prefix[last_break[k]] +
+                         (b - a <= 16. * std::numeric_limits<double>::epsilon() * (x - origin) ? 0. : piece_works[own]);
+              ++own;
+            }
+          }
+          return works;
         }
       }
-      return work;
+      for (uint k = 0; k < points.size(); ++k)
+        works[k] = eom_path_work(state, dofs, mapping, eom, bounds, points[k], geometry);
+      return works;
     }
 
   } // namespace internal
@@ -1117,7 +1721,7 @@ namespace DiFfRG
    * @param EoM_postprocess Callable `(Point<dim> x, Vector u(x)) -> Point<dim>` applied to the result.
    * @param config The parameters.
    * @param initial_guess Optional extra root-search seed (typically the previous EoM point).
-   * @param cache Optional cache of vector interpolation geometry; nullptr builds it for this call only.
+   * @param cache Optional cache of vector interpolation and cell geometry; nullptr builds them for this call only.
    * @param physical_bounds Physical domain from the mesh; assemblers supply it automatically. Standalone calls
    * without mesh metadata use the triangulation bounds when this is nullptr.
    * @param data_kind Source discretization; assemblers set this automatically. Only FV data uses polynomial
@@ -1140,15 +1744,23 @@ namespace DiFfRG
       const auto origin = internal::get_origin(dof_handler, EoM_cell);
       return {.point = origin, .search_point = origin};
     }
+    const auto source_geometry = internal::eom_mesh_geometry<dim>(
+        dof_handler.get_triangulation(), cache != nullptr ? &cache->source_mesh_geometry : nullptr);
     const auto locate = [&](const auto &state, const auto &state_dofs) {
       using StateVector = std::decay_t<decltype(state)>;
+      // The state lives on the source mesh or on its serial mirror.
+      const auto geometry =
+          &state_dofs.get_triangulation() == &dof_handler.get_triangulation()
+              ? source_geometry
+              : internal::eom_mesh_geometry<dim>(state_dofs.get_triangulation(),
+                                                 cache != nullptr ? &cache->mirror_mesh_geometry : nullptr);
       EoMResult<dim, NumberType> result;
-      result.candidates =
-          internal::find_direct_eom_candidates(state, state_dofs, mapping, get_EoM, config, initial_guess, bounds);
+      result.candidates = internal::find_direct_eom_candidates(state, state_dofs, mapping, get_EoM, config,
+                                                               initial_guess, bounds, geometry.get());
       if (data_kind == EoMDataKind::finite_volume && config.patch_order != 0 && dof_handler.get_fe().degree == 0)
         for (auto &candidate : result.candidates)
-          if (const auto refined =
-                  internal::refine_eom_on_polynomial(candidate, sol, dof_handler, mapping, get_EoM, config, bounds))
+          if (const auto refined = internal::refine_eom_on_polynomial(candidate, sol, dof_handler, mapping, get_EoM,
+                                                                      config, bounds, source_geometry.get()))
             candidate = *refined;
       std::sort(result.candidates.begin(), result.candidates.end(), [](const auto &a, const auto &b) {
         for (uint d = 0; d < dim; ++d) {
@@ -1157,23 +1769,21 @@ namespace DiFfRG
         }
         return false;
       });
-      const auto energy = [&](const dealii::Point<dim> &point) {
-        return internal::eom_path_work(state, state_dofs, mapping, get_EoM, bounds, point);
-      };
       std::size_t selected = 0;
       if (result.candidates.size() > 1) {
-        double best_energy = energy(result.candidates[0].point);
-        if (!std::isfinite(best_energy)) throw std::runtime_error("Nonfinite EoM candidate ranking.");
-        for (std::size_t i = 1; i < result.candidates.size(); ++i) {
-          const double candidate_energy = energy(result.candidates[i].point);
-          if (!std::isfinite(candidate_energy)) throw std::runtime_error("Nonfinite EoM candidate ranking.");
-          if (candidate_energy < best_energy) selected = i, best_energy = candidate_energy;
+        std::vector<dealii::Point<dim>> points;
+        for (const auto &candidate : result.candidates)
+          points.push_back(candidate.point);
+        const auto energies =
+            internal::eom_path_works(state, state_dofs, mapping, get_EoM, bounds, points, geometry.get());
+        for (std::size_t i = 0; i < energies.size(); ++i) {
+          if (!std::isfinite(energies[i])) throw std::runtime_error("Nonfinite EoM candidate ranking.");
+          if (i > 0 && energies[i] < energies[selected]) selected = i;
         }
       }
       result.search_point = result.candidates[selected].point;
       result.local_fit = result.candidates[selected].local_fit;
-      const auto state_cell =
-          dealii::GridTools::find_active_cell_around_point(mapping, state_dofs, result.search_point).first;
+      const auto state_cell = internal::locate_eom_cell(mapping, state_dofs, result.search_point, geometry.get()).first;
       internal::LocalSolution<dim, StateVector> local(state, state_dofs, mapping, state_cell);
       dealii::Tensor<2, dim> state_jacobian;
       if (result.local_fit) {
@@ -1182,8 +1792,10 @@ namespace DiFfRG
                                                    [](const auto order) { return order == 3; })) {
           auto quadratic_config = config;
           quadratic_config.patch_order = 2;
-          if (const auto quadratic =
-                  internal::fit_eom_polynomial(sol, dof_handler, mapping, result.local_fit->anchor, quadratic_config)) {
+          const auto anchor = result.local_fit->anchor;
+          if (const auto quadratic = internal::fit_eom_polynomial(
+                  sol, dof_handler, mapping, anchor, quadratic_config,
+                  internal::locate_eom_cell(mapping, dof_handler, anchor, source_geometry.get()).first)) {
             const auto difference = state_jacobian - quadratic->state_jacobian(result.search_point);
             double maximum = 0.;
             for (unsigned int i = 0; i < dim; ++i)
@@ -1207,7 +1819,7 @@ namespace DiFfRG
         result.point = EoM_postprocess(result.search_point, local(result.search_point));
       }
       result.hessian = .5 * (state_jacobian + transpose(state_jacobian));
-      EoM_cell = dealii::GridTools::find_active_cell_around_point(mapping, dof_handler, result.point).first;
+      EoM_cell = internal::locate_eom_cell(mapping, dof_handler, result.point, source_geometry.get()).first;
       return result;
     };
     if (dof_handler.get_fe().conforms(dealii::FiniteElementData<dim>::H1)) return locate(sol, dof_handler);
