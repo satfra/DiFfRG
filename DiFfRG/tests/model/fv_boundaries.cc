@@ -598,42 +598,87 @@ TEST_CASE("OriginOddLinearExtrapolationBoundaries applies paper-style lower-axis
   {
     def::BoundaryStencilValues<2, double, 2> u_stencil{
         {{{11.0, 21.0}}, {{12.0, 22.0}}, {{5.0, 7.0}}, {{2.0, 13.0}}, {{4.0, 17.0}}, {{0.0, 0.0}}, {{0.0, 0.0}}}};
-    def::BoundaryStencilPoints<2> x_stencil{{Point<2>(8.0, 8.0), Point<2>(9.0, 9.0), Point<2>(0.5, 3.0),
-                                             Point<2>(1.5, 3.0), Point<2>(2.5, 3.0), Point<2>(), Point<2>()}};
+    def::BoundaryStencilPoints<2> x_stencil{{Point<2>(8.0, 8.0), Point<2>(9.0, 9.0), Point<2>(0.0, 3.0),
+                                             Point<2>(1.0, 3.0), Point<2>(2.0, 3.0), Point<2>(), Point<2>()}};
 
-    REQUIRE(model.apply_boundary_stencil(u_stencil, x_stencil, Point<2>(0.0, 3.0)));
+    REQUIRE(model.apply_boundary_stencil(u_stencil, x_stencil, Point<2>(-0.5, 3.0)));
 
-    CHECK_THAT(x_stencil[lower_inner][0], Catch::Matchers::WithinAbs(-0.5, tolerance));
-    CHECK_THAT(x_stencil[lower_outer][0], Catch::Matchers::WithinAbs(-1.5, tolerance));
+    CHECK_THAT(x_stencil[lower_inner][0], Catch::Matchers::WithinAbs(-1.0, tolerance));
+    CHECK_THAT(x_stencil[lower_outer][0], Catch::Matchers::WithinAbs(-2.0, tolerance));
     CHECK_THAT(x_stencil[lower_inner][1], Catch::Matchers::WithinAbs(3.0, tolerance));
     CHECK_THAT(x_stencil[lower_outer][1], Catch::Matchers::WithinAbs(3.0, tolerance));
     CHECK_THAT(u_stencil[physical_cell][0], Catch::Matchers::WithinAbs(0.0, tolerance));
     CHECK_THAT(u_stencil[lower_inner][0], Catch::Matchers::WithinAbs(-2.0, tolerance));
     CHECK_THAT(u_stencil[lower_outer][0], Catch::Matchers::WithinAbs(-4.0, tolerance));
     CHECK_THAT(u_stencil[physical_cell][1], Catch::Matchers::WithinAbs(7.0, tolerance));
-    CHECK_THAT(u_stencil[lower_inner][1], Catch::Matchers::WithinAbs(7.0, tolerance));
-    CHECK_THAT(u_stencil[lower_outer][1], Catch::Matchers::WithinAbs(13.0, tolerance));
+    CHECK_THAT(u_stencil[lower_inner][1], Catch::Matchers::WithinAbs(13.0, tolerance));
+    CHECK_THAT(u_stencil[lower_outer][1], Catch::Matchers::WithinAbs(17.0, tolerance));
   }
 
   SECTION("lower-y boundary zeroes the normal component and mirrors the tangential component evenly")
   {
     def::BoundaryStencilValues<2, double, 2> u_stencil{
         {{{11.0, 21.0}}, {{12.0, 22.0}}, {{5.0, 7.0}}, {{2.0, 13.0}}, {{4.0, 17.0}}, {{0.0, 0.0}}, {{0.0, 0.0}}}};
-    def::BoundaryStencilPoints<2> x_stencil{{Point<2>(8.0, 8.0), Point<2>(9.0, 9.0), Point<2>(3.0, 0.5),
-                                             Point<2>(3.0, 1.5), Point<2>(3.0, 2.5), Point<2>(), Point<2>()}};
+    def::BoundaryStencilPoints<2> x_stencil{{Point<2>(8.0, 8.0), Point<2>(9.0, 9.0), Point<2>(3.0, 0.0),
+                                             Point<2>(3.0, 1.0), Point<2>(3.0, 2.0), Point<2>(), Point<2>()}};
 
-    REQUIRE(model.apply_boundary_stencil(u_stencil, x_stencil, Point<2>(3.0, 0.0)));
+    REQUIRE(model.apply_boundary_stencil(u_stencil, x_stencil, Point<2>(3.0, -0.5)));
 
     CHECK_THAT(x_stencil[lower_inner][0], Catch::Matchers::WithinAbs(3.0, tolerance));
     CHECK_THAT(x_stencil[lower_outer][0], Catch::Matchers::WithinAbs(3.0, tolerance));
-    CHECK_THAT(x_stencil[lower_inner][1], Catch::Matchers::WithinAbs(-0.5, tolerance));
-    CHECK_THAT(x_stencil[lower_outer][1], Catch::Matchers::WithinAbs(-1.5, tolerance));
+    CHECK_THAT(x_stencil[lower_inner][1], Catch::Matchers::WithinAbs(-1.0, tolerance));
+    CHECK_THAT(x_stencil[lower_outer][1], Catch::Matchers::WithinAbs(-2.0, tolerance));
     CHECK_THAT(u_stencil[physical_cell][0], Catch::Matchers::WithinAbs(5.0, tolerance));
-    CHECK_THAT(u_stencil[lower_inner][0], Catch::Matchers::WithinAbs(5.0, tolerance));
-    CHECK_THAT(u_stencil[lower_outer][0], Catch::Matchers::WithinAbs(2.0, tolerance));
+    CHECK_THAT(u_stencil[lower_inner][0], Catch::Matchers::WithinAbs(2.0, tolerance));
+    CHECK_THAT(u_stencil[lower_outer][0], Catch::Matchers::WithinAbs(4.0, tolerance));
     CHECK_THAT(u_stencil[physical_cell][1], Catch::Matchers::WithinAbs(0.0, tolerance));
     CHECK_THAT(u_stencil[lower_inner][1], Catch::Matchers::WithinAbs(-13.0, tolerance));
     CHECK_THAT(u_stencil[lower_outer][1], Catch::Matchers::WithinAbs(-17.0, tolerance));
+  }
+}
+
+TEST_CASE("Origin-odd 2D ghosts preserve the parity of a coupled potential gradient",
+          "[Model][FV][Boundaries][2d][Regression]")
+{
+  using namespace DiFfRG;
+  using namespace def::BoundaryStencilIndex;
+
+  DummyModelOriginOddLinearExtrapolation model;
+  constexpr double h = 0.25;
+  // Exact square-cell averages of grad V for V = (x*x + y*y + x*x*y*y)/2.
+  // Each normal component is odd and each tangential component is curved and even.
+  const auto cell_average = [](const Point<2> &x) -> std::array<double, 2> {
+    return {x[0] * (1.0 + x[1] * x[1] + h * h / 12.0),
+            x[1] * (1.0 + x[0] * x[0] + h * h / 12.0)};
+  };
+
+  for (const unsigned int axis : {0U, 1U}) {
+    for (const double tangential_coordinate : {0.0, 0.75}) {
+      CAPTURE(axis, tangential_coordinate);
+      Point<2> origin;
+      origin[1U - axis] = tangential_coordinate;
+      def::BoundaryStencilPoints<2> points{};
+      def::BoundaryStencilValues<2, double, 2> values{};
+      for (const auto i : {physical_cell, upper_inner, upper_outer}) {
+        points[i] = origin;
+        points[i][axis] = static_cast<double>(i - physical_cell) * h;
+        values[i] = cell_average(points[i]);
+      }
+      auto face = origin;
+      face[axis] = -h / 2.0;
+      REQUIRE(model.apply_boundary_stencil(values, points, face));
+
+      for (const auto i : {lower_outer, lower_inner, physical_cell, upper_inner, upper_outer}) {
+        auto expected_point = origin;
+        expected_point[axis] = (static_cast<int>(i) - static_cast<int>(physical_cell)) * h;
+        const auto expected = cell_average(expected_point);
+        for (unsigned int component = 0; component < 2; ++component) {
+          CAPTURE(i, component);
+          CHECK_THAT(points[i][component], Catch::Matchers::WithinAbs(expected_point[component], tolerance));
+          CHECK_THAT(values[i][component], Catch::Matchers::WithinAbs(expected[component], tolerance));
+        }
+      }
+    }
   }
 }
 
@@ -800,7 +845,7 @@ TEST_CASE("OriginOddLinearExtrapolationBoundaries preserves lower-axis 2D deriva
       CHECK_THAT(derivative(tagged_stencil[physical_cell][tangential_component]),
                  Catch::Matchers::WithinAbs(1.0, tolerance));
       CHECK_THAT(derivative(tagged_stencil[lower_inner][tangential_component]),
-                 Catch::Matchers::WithinAbs(1.0, tolerance));
+                 Catch::Matchers::WithinAbs(0.0, tolerance));
       CHECK_THAT(derivative(tagged_stencil[lower_outer][tangential_component]),
                  Catch::Matchers::WithinAbs(0.0, tolerance));
       CHECK_THAT(derivative(tagged_stencil[lower_inner][normal_component]),
@@ -812,9 +857,9 @@ TEST_CASE("OriginOddLinearExtrapolationBoundaries preserves lower-axis 2D deriva
       CHECK_THAT(derivative(tagged_stencil[physical_cell][tangential_component]),
                  Catch::Matchers::WithinAbs(0.0, tolerance));
       CHECK_THAT(derivative(tagged_stencil[lower_inner][tangential_component]),
-                 Catch::Matchers::WithinAbs(0.0, tolerance));
-      CHECK_THAT(derivative(tagged_stencil[lower_outer][tangential_component]),
                  Catch::Matchers::WithinAbs(1.0, tolerance));
+      CHECK_THAT(derivative(tagged_stencil[lower_outer][tangential_component]),
+                 Catch::Matchers::WithinAbs(0.0, tolerance));
       CHECK_THAT(derivative(tagged_stencil[lower_outer][normal_component]),
                  Catch::Matchers::WithinAbs(0.0, tolerance));
     }
@@ -826,19 +871,19 @@ TEST_CASE("OriginOddLinearExtrapolationBoundaries preserves lower-axis 2D deriva
       CHECK_THAT(derivative(tagged_stencil[lower_inner][tangential_component]),
                  Catch::Matchers::WithinAbs(0.0, tolerance));
       CHECK_THAT(derivative(tagged_stencil[lower_outer][tangential_component]),
-                 Catch::Matchers::WithinAbs(0.0, tolerance));
+                 Catch::Matchers::WithinAbs(1.0, tolerance));
     }
   };
 
   const def::BoundaryStencilPoints<2> lower_x_stencil{{Point<2>(8.0, 8.0), Point<2>(9.0, 9.0),
-                                                       Point<2>(0.5, 3.0), Point<2>(1.5, 3.0),
-                                                       Point<2>(2.5, 3.0), Point<2>(), Point<2>()}};
+                                                       Point<2>(0.0, 3.0), Point<2>(1.0, 3.0),
+                                                       Point<2>(2.0, 3.0), Point<2>(), Point<2>()}};
   const def::BoundaryStencilPoints<2> lower_y_stencil{{Point<2>(8.0, 8.0), Point<2>(9.0, 9.0),
-                                                       Point<2>(3.0, 0.5), Point<2>(3.0, 1.5),
-                                                       Point<2>(3.0, 2.5), Point<2>(), Point<2>()}};
+                                                       Point<2>(3.0, 0.0), Point<2>(3.0, 1.0),
+                                                       Point<2>(3.0, 2.0), Point<2>(), Point<2>()}};
 
-  check_lower_axis_derivatives("lower-x", lower_x_stencil, Point<2>(0.0, 3.0), 0, 1);
-  check_lower_axis_derivatives("lower-y", lower_y_stencil, Point<2>(3.0, 0.0), 1, 0);
+  check_lower_axis_derivatives("lower-x", lower_x_stencil, Point<2>(-0.5, 3.0), 0, 1);
+  check_lower_axis_derivatives("lower-y", lower_y_stencil, Point<2>(3.0, -0.5), 1, 0);
 }
 
 	TEST_CASE("OriginShiftedOddLinearExtrapolationBoundaries applies a shifted origin stencil",

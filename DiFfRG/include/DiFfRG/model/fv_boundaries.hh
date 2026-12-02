@@ -171,7 +171,7 @@ namespace DiFfRG
      * origin \f$\sigma = 0\f$; that cell's value is set to 0 in the stencil. Upper boundary: affine extrapolation.
      *
      * 1D: all components are odd. 2D: requires two components, a vector \f$(u_0, u_1)\f$; at a lower face normal to
-     * axis a, component a is odd as above and the other one is reflected evenly about the face.
+     * axis a, component a is odd as above and the other one is reflected evenly about the same cell centre.
      */
     template <typename Model> class OriginOddLinearExtrapolationBoundaries
     {
@@ -214,8 +214,8 @@ namespace DiFfRG
           u_stencil[lower_inner][odd_component] = -u_stencil[upper_inner][odd_component];
           u_stencil[lower_outer][odd_component] = -u_stencil[upper_outer][odd_component];
           u_stencil[physical_cell][odd_component] = NumberType(0.0);
-          u_stencil[lower_inner][even_component] = u_stencil[physical_cell][even_component];
-          u_stencil[lower_outer][even_component] = u_stencil[upper_inner][even_component];
+          u_stencil[lower_inner][even_component] = u_stencil[upper_inner][even_component];
+          u_stencil[lower_outer][even_component] = u_stencil[upper_outer][even_component];
         }
 
         return true;
