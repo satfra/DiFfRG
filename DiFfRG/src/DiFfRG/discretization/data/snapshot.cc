@@ -60,6 +60,24 @@ namespace DiFfRG
       return values;
     }
 
+    /// The further grids of @p spatial (SnapshotSpatialState::parts) as groups grids/0, grids/1, ... of @p group.
+    void write_parts(hdf5::Group &group, const SnapshotSpatialState &spatial)
+    {
+      if (spatial.parts.empty()) return;
+      auto grids = group.create_group("grids");
+      for (std::size_t i = 0; i < spatial.parts.size(); ++i) {
+        const auto &part = spatial.parts[i];
+        auto grid = grids.create_group(std::to_string(i));
+        grid.write_attribute("fe_name", part.fe_name);
+        grid.write_attribute("dofs_per_cell", part.dofs_per_cell);
+        grid.write_attribute("n_coarse_cells", part.n_coarse_cells);
+        grid.write_attribute("n_dofs", part.n_dofs);
+        write_strings(grid, "active_cells", part.active_cells);
+        write_doubles(grid, "values", part.values);
+        write_parts(grid, part);
+      }
+    }
+
     template <typename T>
     T read_required_attribute(const hdf5::Group &group, const std::string &name, const std::filesystem::path &path)
     {
@@ -67,6 +85,26 @@ namespace DiFfRG
         throw std::runtime_error("Snapshot '" + path.string() + "' lacks the attribute '" + name +
                                  "'; it is not a DiFfRG snapshot or is corrupt.");
       return group.read_attribute<T>(name);
+    }
+
+    /// Inverse of write_parts().
+    void read_parts(hdf5::Group &group, SnapshotSpatialState &spatial, const std::filesystem::path &path)
+    {
+      const auto children = group.child_names();
+      if (std::find(children.begin(), children.end(), "grids") == children.end()) return;
+      auto grids = group.open_group("grids");
+      spatial.parts.resize(grids.child_names().size());
+      for (std::size_t i = 0; i < spatial.parts.size(); ++i) {
+        auto &part = spatial.parts[i];
+        auto grid = grids.open_group(std::to_string(i));
+        part.fe_name = read_required_attribute<std::string>(grid, "fe_name", path);
+        part.dofs_per_cell = read_required_attribute<unsigned int>(grid, "dofs_per_cell", path);
+        part.n_coarse_cells = read_required_attribute<unsigned int>(grid, "n_coarse_cells", path);
+        part.n_dofs = read_required_attribute<unsigned long long>(grid, "n_dofs", path);
+        part.active_cells = read_strings(grid, "active_cells");
+        part.values = read_doubles(grid, "values");
+        read_parts(grid, part, path);
+      }
     }
 
     /// Open @p path for reading and check that it is a snapshot this DiFfRG can read.
@@ -176,6 +214,7 @@ namespace DiFfRG
       state.write_attribute("n_variables", static_cast<unsigned long long>(data.variables.size()));
       write_doubles(state, "spatial", data.spatial.values);
       write_doubles(state, "variables", data.variables);
+      write_parts(root, data.spatial);
 
       auto model = root.create_group("model");
       for (const auto &[name, values] : data.model.data())
@@ -214,6 +253,7 @@ namespace DiFfRG
     data.spatial.n_coarse_cells = read_required_attribute<unsigned int>(mesh, "n_coarse_cells", path);
     data.spatial.n_dofs = read_required_attribute<unsigned long long>(mesh, "n_dofs", path);
     data.spatial.active_cells = read_strings(mesh, "active_cells");
+    read_parts(root, data.spatial, path);
 
     auto state = root.open_group("state");
     data.spatial.values = read_doubles(state, "spatial");

@@ -172,3 +172,42 @@ TEST_CASE("Clamped 1D spline reproduces a cubic", "[interpolator]")
   for (const double x : {0.1, 0.25, 3.25, 4.5, 6.7, 9.9})
     CHECK(is_close(interpolator(x), f(x), 1e-10));
 }
+
+TEST_CASE("Upper tail of a 1D spline continues a + b / x^2", "[interpolator]")
+{
+  DiFfRG::Init();
+
+  // Z(p) = 1 + m2 / p^2 on a focused logarithmic grid: the n = 2 tail is exact above the grid.
+  const double m2 = -4734.;
+  const auto f = [&](double x) { return 1. + m2 / (x * x); };
+  FocusedLogCoordinates1D<double> coords(64, 0.005, 250., 1., 2.);
+  std::vector<double> in_data(coords.size());
+  for (size_t j = 0; j < coords.size(); ++j)
+    in_data[j] = f(coords.forward(j));
+  SplineInterpolator1D<double, FocusedLogCoordinates1D<double>> interpolator(coords);
+  interpolator.update(in_data.data());
+  const double z_max = interpolator(250.), z_in = interpolator(100.);
+  CHECK(is_close(interpolator(1000.), z_max, 1e-14)); // constant extrapolation by default
+
+  interpolator.set_upper_tail(2);
+  const auto h64 = interpolator.handle<double>();
+  const auto h32 = interpolator.handle<float>();
+  for (const double x : {251., 400., 779., 1000., 1e4}) {
+    CHECK(is_close(interpolator(x), f(x), 1e-12));
+    CHECK(is_close(h64(x), f(x), 1e-12));
+    CHECK(is_close(double(h32(float(x))), f(x), 1e-5));
+    double res_gpu = 0.;
+    Kokkos::parallel_reduce(
+        "tail", Kokkos::RangePolicy(0, 1), KOKKOS_LAMBDA(const uint, double &u) { u += interpolator(x); }, res_gpu);
+    CHECK(is_close(res_gpu, f(x), 1e-12));
+  }
+  // inside the grid nothing changes, and new data moves the tail along
+  CHECK(interpolator(100.) == z_in);
+  for (auto &v : in_data)
+    v *= 2.;
+  interpolator.update(in_data.data());
+  CHECK(is_close(h64(779.), 2. * f(779.), 1e-12));
+
+  interpolator.set_upper_tail(0);
+  CHECK(is_close(interpolator(1000.), 2. * z_max, 1e-14));
+}

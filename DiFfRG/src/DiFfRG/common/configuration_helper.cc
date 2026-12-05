@@ -435,6 +435,7 @@ This is a DiFfRG simulation. You can pass the following optional parameters to t
            {"EoM_patch_direction", json::array{}},
            {"EoM_patch_skip_layers", 1},
            {"EoM_patch_parity", json::array{}},
+           {"EoM_cache_per_time", false},
 
            {"grid", {{"x_grid", "0:0.1:1"}, {"y_grid", "0:0.1:1"}, {"z_grid", "0:0.1:1"}, {"refine", 0}}},
            {"adaptivity",
@@ -512,6 +513,7 @@ This is a DiFfRG simulation. You can pass the following optional parameters to t
               << "    EoM_patch_order / EoM_patch_radius  FV vector-polynomial mass refinement (0: off)\n"
               << "    EoM_patch_direction / EoM_patch_skip_layers  One-sided extrapolation and buffer\n"
               << "    EoM_patch_parity               Optional raw-field symmetries\n"
+              << "    EoM_cache_per_time            One EoM search per time for all residuals there\n"
               << "    grid/*                        Grid specification (format: \"start:step:stop\")\n"
               << "    adaptivity/*                  h-adaptive mesh refinement settings\n"
               << "  /timestepping      Time integration settings\n"

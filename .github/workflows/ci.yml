@@ -49,6 +49,30 @@ env:
     python3 patch ca-certificates curl zstd file pkg-config
 
 jobs:
+  python-frontend:
+    name: Python front-end (fast tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Only what the fast tests import; the tests that compile models need an installed DiFfRG and are
+      # marked slow.
+      - name: Install
+        run: |
+          set -euo pipefail
+          python -m pip install numpy sympy h5py pandas pytest
+          python -m pip install --no-deps -e DiFfRG/python
+
+      - name: Test
+        run: python -m pytest DiFfRG/python/tests -q
+
   deps-bundle:
     name: Dependency bundle
     runs-on: ubuntu-latest

@@ -243,6 +243,12 @@ evaluate $l_0$ and $-l_0$ in a loop instead of two inlined copies of the kernel,
 kernels. On the laptop it saves up to 2 %; it is meant for data-centre GPUs, where large kernels can stall on
 instruction fetch, and is off until it has been measured there.
 
+A hoisted kernel on `Integrator_p2_4D_3ang` can also be split at its innermost variable, the azimuth $\phi$
+(`kernel_has_split`): NumTracer emits `split(P, ...)`, the part of `post()` that does not depend on $\phi$, and
+`post_split(P, S, ...)`, the rest. The integrator then evaluates `split()` once per node of $(l, \cos_1, \cos_2)$ and
+loops over $\phi$ innermost. NumTracer splits a kernel only when `split()` takes a dressing lookup, which is where it
+pays (1.5 times faster for a dressed five-point vertex; see NumTracer's docs/NUMTRACER_INNER_SPLIT.md).
+
 ### Point arguments
 
 The potential is evaluated by `evaluate_batch` at all quadrature points of the field grid in one `map_points()` call

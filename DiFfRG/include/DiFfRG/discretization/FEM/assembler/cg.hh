@@ -326,6 +326,15 @@ namespace DiFfRG
         timings_jacobian.push_back(phase.finish());
       }
 
+      /// Read only the model outputs of the components set in @p mask, see BatchOutput::request_components.
+      void request_components(const std::array<bool, n_fe> &mask)
+      {
+        for (auto *out : {&cell_result, &face_result})
+          out->request_components(mask);
+        for (auto *workspace : {&cell_workspace, &face_workspace})
+          workspace->out.request_components(mask);
+      }
+
     protected:
       using Base::discretization;
       using Base::dof_handler;
@@ -527,12 +536,9 @@ namespace DiFfRG
                 constraints.distribute_local_to_global(local.jacobian, local.dofs, jacobian);
               else
                 jacobian.add(local.dofs, local.jacobian, false);
-              if constexpr (n_extr > 0) {
-                local.extractor_dependence.reinit(local.dofs.size(), extractor_dof_indices.size());
-                local.extractor_jacobian.mmult(local.extractor_dependence, this->extractor_jacobian);
-                constraints.distribute_local_to_global(local.extractor_dependence, local.dofs, extractor_dof_indices,
-                                                       jacobian);
-              }
+              if constexpr (n_extr > 0)
+                this->add_extractor_dependence(local.extractor_jacobian, local.dofs, local.extractor_dependence,
+                                               jacobian);
             });
       }
 

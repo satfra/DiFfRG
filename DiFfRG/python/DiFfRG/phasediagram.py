@@ -43,7 +43,7 @@ def sim_exists(sim_set, param_list) -> bool:
         match = True
         # param_list's names are path-like, so we need to split them by "/" and traverse the config dict accordingly
         for param in param_list:
-            param_name = param[0].split("/")
+            param_name = param[0].strip("/").split("/")
             param_value = param[1]
             config_value = sim_config
             for name in param_name:
@@ -54,7 +54,7 @@ def sim_exists(sim_set, param_list) -> bool:
                     break
             if not match:
                 break
-            if is_close(config_value, param_value):
+            if not is_close(config_value, param_value):
                 match = False
                 break
         if match:
