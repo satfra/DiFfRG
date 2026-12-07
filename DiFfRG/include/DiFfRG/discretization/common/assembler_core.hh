@@ -333,9 +333,9 @@ namespace DiFfRG
 
       /**
        * @brief Couple the extractors to other assemblers, see MultiMesh::Assembler. From then on, extract() and
-       * extract_with_jacobian() return @p values instead of computing the extractors, and readouts recompute only
-       * the @p owned ones at their EoM. The jacobian's dependence on the extractors is not inserted into the matrix,
-       * but added to @p dR_dE, one residual-shaped vector per extractor.
+       * extract_with_jacobian() return @p values instead of computing the extractors (the model's extract() is not
+       * called), and readouts recompute only the @p owned ones at their EoM. The jacobian's dependence on the
+       * extractors is not inserted into the matrix, but added to @p dR_dE, one residual-shaped vector per extractor.
        */
       void couple_extractors(const Extractors *values, const std::array<bool, Components::count_extractors()> &owned,
                              std::array<VectorType, Components::count_extractors()> *dR_dE)

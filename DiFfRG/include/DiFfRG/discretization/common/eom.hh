@@ -1180,9 +1180,9 @@ namespace DiFfRG
       using Matrix = Eigen::Matrix<double, dim, dim>;
       using Value = Eigen::Matrix<double, dim, 1>;
       const double tolerance = std::max(config.abs_tol, 100. * std::numeric_limits<double>::epsilon());
-      // Free coordinates in which Newton has converged in position: its last full step, rejected because the residual
-      // no longer decreased, is within a few ulps of the point. Their residual is at the roundoff of the EoM terms (e.g.
-      // V'(rho) - c/sigma with V' ~ 1e7 cannot get below ~1e-9) and may stay above the tolerance.
+      // Free coordinates in which Newton has converged in position: its last full Newton step, rejected because the
+      // residual no longer decreased, is within a few ulps of the point. Their residual is at the roundoff of the EoM
+      // terms (e.g. V'(rho) - c/sigma with V' ~ 1e7 cannot get below ~1e-9) and may stay above the tolerance.
       std::array<bool, dim> converged_in_position{};
       std::array<unsigned int, dim> free_storage{};
       unsigned int n_free = 0;
@@ -1237,8 +1237,11 @@ namespace DiFfRG
         }
         if (!solved) {
           const Eigen::ColPivHouseholderQR<ReducedMatrix> qr(reduced);
-          direction = qr.solve(rhs);
-          if (qr.rank() < static_cast<int>(free.size())) direction = reduced.transpose() * rhs;
+          solved = qr.rank() == static_cast<int>(free.size());
+          if (solved)
+            direction = qr.solve(rhs);
+          else // no Newton step: descend along the gradient of the merit function
+            direction = reduced.transpose() * rhs;
         }
         if (!direction.allFinite() || direction.squaredNorm() == 0.) break;
         double alpha = 1.;
@@ -1261,9 +1264,11 @@ namespace DiFfRG
           }
         }
         if (!accepted) {
-          for (uint i = 0; i < free.size(); ++i)
-            converged_in_position[free[i]] =
-                std::abs(direction[i]) <= 16. * std::numeric_limits<double>::epsilon() * std::abs(point[free[i]]);
+          // Only a Newton step measures the distance to the root; the gradient step is also tiny where the Jacobian is.
+          if (solved)
+            for (uint i = 0; i < free.size(); ++i)
+              converged_in_position[free[i]] =
+                  std::abs(direction[i]) <= 16. * std::numeric_limits<double>::epsilon() * std::abs(point[free[i]]);
           break;
         }
       }

@@ -211,3 +211,42 @@ TEST_CASE("Upper tail of a 1D spline continues a + b / x^2", "[interpolator]")
   interpolator.set_upper_tail(0);
   CHECK(is_close(interpolator(1000.), 2. * z_max, 1e-14));
 }
+
+template <typename F> double evaluate_on_device(const F &f, const double x)
+{
+  double result = 0.;
+  Kokkos::parallel_reduce(
+      "evaluate", Kokkos::RangePolicy(0, 1), KOKKOS_LAMBDA(const uint, double &u) { u += f(x); }, result);
+  return result;
+}
+
+TEST_CASE("Upper tail of a 1D spline reaches copies and handles taken before it is set", "[interpolator]")
+{
+  DiFfRG::Init();
+
+  const double m2 = -4734.;
+  const auto f = [&](double x) { return 1. + m2 / (x * x); };
+  FocusedLogCoordinates1D<double> coords(64, 0.005, 250., 1., 2.);
+  std::vector<double> in_data(coords.size());
+  for (size_t j = 0; j < coords.size(); ++j)
+    in_data[j] = f(coords.forward(j));
+  SplineInterpolator1D<double, FocusedLogCoordinates1D<double>> interpolator(coords);
+  interpolator.update(in_data.data());
+  const double z_max = interpolator(250.);
+
+  const auto copy = interpolator;
+  const auto h64 = interpolator.handle<double>();
+  const auto h32 = interpolator.handle<float>();
+
+  interpolator.set_upper_tail(2);
+  CHECK(is_close(copy(1000.), f(1000.), 1e-12));
+  CHECK(is_close(h64(1000.), f(1000.), 1e-12));
+  CHECK(is_close(double(h32(1000.f)), f(1000.), 1e-5));
+  CHECK(is_close(evaluate_on_device(copy, 1000.), f(1000.), 1e-12));
+  CHECK(is_close(evaluate_on_device(h64, 1000.), f(1000.), 1e-12));
+
+  interpolator.set_upper_tail(0);
+  CHECK(is_close(copy(1000.), z_max, 1e-14));
+  CHECK(is_close(h64(1000.), z_max, 1e-14));
+  CHECK(is_close(evaluate_on_device(copy, 1000.), z_max, 1e-14));
+}

@@ -1504,8 +1504,7 @@ namespace DiFfRG
           const DiFfRG::internal::LocalVariables<VectorType> local_variables(variables);
           const auto state = this->constrained(solution, solution_dot);
           const VectorType &solution_global = state.u(), &solution_global_dot = state.u_dot();
-          // The extractors at the EoM, as in the FEM assemblers; extract() also lets the model refresh state its
-          // flux depends on before the fluxes are evaluated.
+          // The extractors at the EoM, as in the FEM assemblers; the model's hooks read them from the solution tuple.
           DiFfRG::internal::PhaseTimer phase(residual_times);
           Extractors extracted{};
           if constexpr (Components::count_extractors() > 0)

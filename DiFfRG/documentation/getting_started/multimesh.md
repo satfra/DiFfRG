@@ -96,7 +96,9 @@ it in
 static constexpr std::array owned_extractors{"sigma0"};
 ```
 
-at that model's own EoM, and every model sees all of them. The `dt_variables` of the first model
+at that model's own EoM, and every model sees all of them in the `extractors` of its solution tuple.
+Only the owning model's `extract` is called, so a model must not rely on state that `extract` sets as a
+side effect; read the extractors from the tuple instead. The `dt_variables` of the first model
 evolves the variables, and only its readouts are written; the `dt_variables` of the others are not
 used. The model states in snapshots are prefixed with the grid labels.
 

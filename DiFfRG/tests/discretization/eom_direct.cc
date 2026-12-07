@@ -140,6 +140,21 @@ TEST_CASE("Direct EoM accepts a root whose residual is limited by the roundoff o
       });
 }
 
+TEST_CASE("Direct EoM refinement does not take a stalled gradient step for convergence", "[EoM][direct]")
+{
+  // f = (r + k x, 0) has a singular Jacobian and no root in the box. Newton falls back to the gradient step
+  // -J^T f = (-k r, 0) ~ 1e-22, which cannot move x = 0.5; the residual r ~ 1e-10 must still be tested.
+  const double r = 1e-10, k = 1e-12;
+  const auto field = [&](const Point<2> &p) { return Eigen::Vector2d(r + k * p[0], 0.); };
+  const Point<2> lower(0., 0.), upper(1., 1.);
+  DiFfRG::internal::EoMRejection<2> rejection;
+  const auto candidate = DiFfRG::internal::refine_direct_eom_candidate<2>(
+      field, Point<2>(.5, .5), lower, upper, lower, upper, {0, 0}, Config::EoMConfig{}, &rejection);
+  CHECK_FALSE(candidate.has_value());
+  REQUIRE(rejection.reason != nullptr);
+  CHECK(std::string(rejection.reason) == "residual above EoM_abs_tol");
+}
+
 TEST_CASE("Direct EoM respects physical planes cutting through cells", "[EoM][direct][boundary]")
 {
   const DiFfRG::internal::EoMSearchBox<2> physical_bounds{Point<2>(0., 0.), Point<2>(.9, .9)};

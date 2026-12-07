@@ -74,10 +74,11 @@ namespace DiFfRG
     static constexpr size_t dim = 1;
 
     SplineInterpolator1DHandle(const NT *device_values, const NT *device_coeffs, const NT *host_values,
-                               const NT *host_coeffs, const size_t size, const Coordinates &coordinates,
-                               const ctype tail_x = std::numeric_limits<ctype>::infinity(), const int tail_power = 0)
+                               const NT *host_coeffs, const int *device_tail_power, const int *host_tail_power,
+                               const size_t size, const Coordinates &coordinates, const ctype x_max)
         : device_values(device_values), device_coeffs(device_coeffs), host_values(host_values),
-          host_coeffs(host_coeffs), size(size), coordinates(coordinates), tail_x(tail_x), tail_power(tail_power)
+          host_coeffs(host_coeffs), device_tail_power(device_tail_power), host_tail_power(host_tail_power), size(size),
+          coordinates(coordinates), x_max(x_max)
     {
     }
 
@@ -92,9 +93,9 @@ namespace DiFfRG
 
     NT KOKKOS_FUNCTION operator()(const ctype x) const
     {
-      if (x > tail_x) {
-        KOKKOS_IF_ON_DEVICE((return internal::spline_tail<NT>(View{device_values}, size, tail_power, x);))
-        KOKKOS_IF_ON_HOST((return internal::spline_tail<NT>(View{host_values}, size, tail_power, x);))
+      if (x > x_max) {
+        KOKKOS_IF_ON_DEVICE((return internal::spline_tail<NT>(View{device_values}, size, *device_tail_power, x);))
+        KOKKOS_IF_ON_HOST((return internal::spline_tail<NT>(View{host_values}, size, *host_tail_power, x);))
       }
       return at(index(x));
     }
@@ -104,10 +105,10 @@ namespace DiFfRG
   private:
     using View = internal::RawView1D<NT>;
     const NT *device_values, *device_coeffs, *host_values, *host_coeffs;
+    const int *device_tail_power, *host_tail_power;
     size_t size;
     Coordinates coordinates;
-    ctype tail_x;
-    int tail_power;
+    ctype x_max;
   };
 
   /**
@@ -150,6 +151,7 @@ namespace DiFfRG
     using Coordinates32 = typename Twin::coordinates_type;
     using ValueViewType32 = Kokkos::View<NT32 *, GPU_memory>;
     using HostValueViewType32 = typename ValueViewType32::host_mirror_type;
+    using PowerViewType = Kokkos::View<int, GPU_memory>;
 
   public:
     using ctype = typename Coordinates::ctype;
@@ -166,7 +168,9 @@ namespace DiFfRG
           device_values("SplineInterpolator1D_values", coordinates.size() + 2),
           device_coeffs("SplineInterpolator1D_coeffs", coordinates.size()),
           host_values(Kokkos::create_mirror_view(device_values)),
-          host_coeffs(Kokkos::create_mirror_view(device_coeffs))
+          host_coeffs(Kokkos::create_mirror_view(device_coeffs)), x_max(coordinates.forward(coordinates.size() - 1)),
+          device_tail_power("SplineInterpolator1D_tail_power"),
+          host_tail_power(Kokkos::create_mirror_view(device_tail_power))
     {
       if constexpr (Twin::exists) {
         // SequentialHostInit: Single holds device views, which must not be created or destroyed
@@ -237,20 +241,17 @@ namespace DiFfRG
      * \f$a\f$ and \f$b\f$ are matched to the last two grid points, at every update(). \f$n = 2\f$ continues a dressing
      * with a mass term, e.g. \f$Z(p) = Z_0 + m^2/p^2\f$ of a two-point function \f$p^2 Z(p)\f$; \f$n = 0\f$ restores
      * constant extrapolation (the default). Applies to operator() (also in kernel handles); at() keeps clamping its
-     * index, and below the grid the boundary value stays.
+     * index, and below the grid the boundary value stays. Like update(), this changes copies and handles as well.
      *
      * @param n power of the tail, \f$n \geq 0\f$
      */
     void set_upper_tail(const int n)
     {
       if (n < 0) throw std::invalid_argument("SplineInterpolator1D::set_upper_tail: n must be >= 0");
-      tail_power = n;
-      tail_x = n > 0 ? coordinates.forward(size - 1) : std::numeric_limits<ctype>::infinity();
-      if (has_data) {
-        internal::bump_interpolator_data_epoch();
-        build_tail();
-        copy_to_device();
-      }
+      host_tail_power() = n;
+      internal::bump_interpolator_data_epoch();
+      build_tail();
+      copy_to_device();
     }
 
     /**
@@ -262,13 +263,13 @@ namespace DiFfRG
     {
       if constexpr (Twin::exists && std::is_same_v<CT, float>) {
         const auto &s = single();
-        return SplineInterpolator1DHandle<NT32, Coordinates32>(s.device_values.data(), s.device_coeffs.data(),
-                                                               s.host_values.data(), s.host_coeffs.data(), size,
-                                                               *s.coordinates, static_cast<float>(tail_x), tail_power);
+        return SplineInterpolator1DHandle<NT32, Coordinates32>(
+            s.device_values.data(), s.device_coeffs.data(), s.host_values.data(), s.host_coeffs.data(),
+            device_tail_power.data(), host_tail_power.data(), size, *s.coordinates, static_cast<float>(x_max));
       } else
-        return SplineInterpolator1DHandle<NT, Coordinates>(device_values.data(), device_coeffs.data(),
-                                                           host_values.data(), host_coeffs.data(), size, coordinates,
-                                                           tail_x, tail_power);
+        return SplineInterpolator1DHandle<NT, Coordinates>(
+            device_values.data(), device_coeffs.data(), host_values.data(), host_coeffs.data(),
+            device_tail_power.data(), host_tail_power.data(), size, coordinates, x_max);
     }
 
     /**
@@ -304,9 +305,9 @@ namespace DiFfRG
      */
     NT KOKKOS_FUNCTION operator()(const typename Coordinates::ctype x) const
     {
-      if (x > tail_x) {
-        KOKKOS_IF_ON_DEVICE((return internal::spline_tail<NT>(device_values, size, tail_power, x);))
-        KOKKOS_IF_ON_HOST((return internal::spline_tail<NT>(host_values, size, tail_power, x);))
+      if (x > x_max) {
+        KOKKOS_IF_ON_DEVICE((return internal::spline_tail<NT>(device_values, size, device_tail_power(), x);))
+        KOKKOS_IF_ON_HOST((return internal::spline_tail<NT>(host_values, size, host_tail_power(), x);))
       }
       return at(index(x));
     }
@@ -332,14 +333,16 @@ namespace DiFfRG
     HostValueViewType host_values;
     HostCoeffViewType host_coeffs;
 
+    // The upper tail a + b x^{-n} above the last grid point x_max (set_upper_tail): a and b sit behind the grid values,
+    // at indices size and size + 1, and n in tail_power, so that copies sharing the data see them change. n = 0 is
+    // the constant extrapolation, a = f(x_max) and b = 0.
+    ctype x_max;
+    PowerViewType device_tail_power;
+    typename PowerViewType::host_mirror_type host_tail_power;
+
     // What the last update() was given, so that an identical update can be skipped.
     bool has_data = false;
     device::array<ctype, 2> last_y1{};
-
-    // The upper tail (set_upper_tail): it starts at tail_x (infinity: none); its a and b sit behind the grid values,
-    // at indices size and size + 1, so that copies sharing the data see them change.
-    ctype tail_x = std::numeric_limits<ctype>::infinity();
-    int tail_power = 0;
 
     // The single-precision copy, allocated only if Twin::exists. Behind one host-side handle, so it
     // adds 24 B to this object, which kernels naming the interpolator type still receive in full.
@@ -363,6 +366,7 @@ namespace DiFfRG
         typename ValueViewType::execution_space exec;
         Kokkos::deep_copy(exec, device_values, host_values);
         Kokkos::deep_copy(exec, device_coeffs, host_coeffs);
+        Kokkos::deep_copy(exec, device_tail_power, host_tail_power);
         if constexpr (Twin::exists) {
           auto &s = single();
           Kokkos::deep_copy(exec, s.device_values, s.host_values);
@@ -374,9 +378,13 @@ namespace DiFfRG
 
     void build_tail()
     {
-      host_values(size) = host_values(size + 1) = NT(0);
-      if (tail_power == 0) return;
-      const auto w = [&](const size_t i) { return internal::inverse_power(ctype(coordinates.forward(i)), tail_power); };
+      const int n = host_tail_power();
+      if (n == 0) {
+        host_values(size) = host_values(size - 1);
+        host_values(size + 1) = NT(0);
+        return;
+      }
+      const auto w = [&](const size_t i) { return internal::inverse_power(ctype(coordinates.forward(i)), n); };
       host_values(size + 1) = (host_values(size - 1) - host_values(size - 2)) / (w(size - 1) - w(size - 2));
       host_values(size) = host_values(size - 1) - host_values(size + 1) * w(size - 1);
     }

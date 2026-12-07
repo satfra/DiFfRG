@@ -94,10 +94,11 @@ namespace DiFfRG
      * owner's dofs (see DofMap), which makes the cross-grid blocks exact. Fields are only transferred between grids
      * of the same dimension.
      *
-     * The extractors are computed by the grids owning them, each at its own EoM, and every grid sees all of them;
-     * their dependence on the dofs of the cells they are evaluated in enters the jacobian as dense columns, as on a
-     * single grid. KT neither differentiates its extractors nor its residual by them, so a KT grid contributes
-     * neither. The variables follow the model of grid 0.
+     * The extractors are computed by the grids owning them, each at its own EoM, and every grid sees all of them in
+     * its solution tuple. Only the owner calls its model's extract(), so a model must read the extractors from the
+     * tuple instead of keeping state set by extract(). Their dependence on the dofs of the cells they are evaluated
+     * in enters the jacobian as dense columns, as on a single grid. KT neither differentiates its extractors nor its
+     * residual by them, so a KT grid contributes neither. The variables follow the model of grid 0.
      *
      * Grid 0 writes the main output series, with all its fields and its model's readouts; grid k > 0 writes its
      * fields to the series named after its label (OutputFrame::fields(label)), without readouts.
