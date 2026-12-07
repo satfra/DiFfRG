@@ -143,3 +143,79 @@ AUMPTestCase["KernelTraits aborts on a non-Boolean value", {"make-kernel", "kern
     Needs["DiFfRG`CodeTools`MakeKernel`"];
     AUMPCHECKAbort[DiFfRG`CodeTools`MakeKernel`Private`kernelTraitMembers[{"matsubara_split" -> "yes"}]];
 ];
+
+(* SplitKernelHeader on a hand-written header: what leaves the class, what stays, and the preprocessor
+   conditionals and namespace around the definitions *)
+$splitTestHeader = "#pragma once
+
+#include \"x.hh\"
+
+namespace DiFfRG
+{
+  template <typename _Regulator> class t_kernel
+  {
+  public:
+    using Regulator = _Regulator;
+    static constexpr bool has_split = true;
+
+#if A == 1
+    // clang-format off
+    static KOKKOS_INLINE_FUNCTION double kernel(const double &x, const double &k)
+    // clang-format on
+    {
+      return RB(k, x) * x;
+    }
+#else
+    static KOKKOS_INLINE_FUNCTION double kernel(const double &x, const double &k)
+    {
+      return x;
+    }
+#endif
+
+    template <typename T> static KOKKOS_FUNCTION auto helper(const T &x) { return x * 2; }
+
+    static inline int defaulted(int a = 1) { return a; }
+
+    static KOKKOS_INLINE_FUNCTION auto constant(const double &k) { return k; }
+
+  private:
+    static KOKKOS_INLINE_FUNCTION auto RB(const auto &k2, const auto &p2) { return Regulator::RB(k2, p2); }
+  };
+} // namespace DiFfRG
+using DiFfRG::t_kernel;
+";
+
+AUMPTestCase["SplitKernelHeader declares the public static functions and defines them out of the class", {"make-kernel", "kernel-impl"},
+    AUMPAssume[Length @ PacletFind["FunKit"] > 0, "FunKit is not installed"];
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    Module[{header, impl},
+        {header, impl} = SplitKernelHeader[$splitTestHeader];
+        AUMPCHECKStringContainsAll[header, {
+            "    // clang-format off\n    static KOKKOS_INLINE_FUNCTION double kernel(const double &x, const double &k);\n    // clang-format on\n#else\n",
+            "#else\n    static KOKKOS_INLINE_FUNCTION double kernel(const double &x, const double &k);\n#endif",
+            "    template <typename T>\n    static inline KOKKOS_FUNCTION auto helper(const T &x);",
+            (* a default argument, constant(), data members and the private helpers stay *)
+            "static constexpr bool has_split = true;",
+            "    static inline int defaulted(int a = 1) { return a; }",
+            "    static KOKKOS_INLINE_FUNCTION auto constant(const double &k) { return k; }",
+            "  private:\n    static KOKKOS_INLINE_FUNCTION auto RB(const auto &k2, const auto &p2) { return Regulator::RB(k2, p2); }"}];
+        AUMPCHECK[StringFreeQ[header, "return RB(k, x) * x;"]];
+        AUMPCHECK[StringStartsQ[impl, "#pragma once\n\n#include \"kernel.hh\"\n\nnamespace DiFfRG\n{\n#if A == 1\n"]];
+        AUMPCHECKStringContainsAll[impl, {
+            "template <typename _Regulator>\nKOKKOS_INLINE_FUNCTION double t_kernel<_Regulator>::kernel(const double &x, const double &k)\n{\n  return RB(k, x) * x;\n}\n\n#else\n\n",
+            "{\n  return x;\n}\n\n#endif\n\n",
+            "template <typename _Regulator>\ntemplate <typename T>\ninline KOKKOS_FUNCTION auto t_kernel<_Regulator>::helper(const T &x)\n{ return x * 2; }\n}\n"}];
+        AUMPCHECK[StringFreeQ[impl, "defaulted" | "constant" | "Regulator::RB"]];
+    ];
+];
+
+AUMPTestCase["SplitKernelHeader leaves a header without a kernel class whole", {"make-kernel", "kernel-impl"},
+    AUMPAssume[Length @ PacletFind["FunKit"] > 0, "FunKit is not installed"];
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    AUMPCHECKMessage[SplitKernelHeader["#error not a kernel\n"], SplitKernelHeader::fallback];
+    AUMPCHECKEqual[Quiet[SplitKernelHeader["#error not a kernel\n"]], {"#error not a kernel\n", "#pragma once\n\n#include \"kernel.hh\"\n"}];
+    (* a class whose functions all stay *)
+    AUMPCHECKEqual[
+        SplitKernelHeader["template <typename R> class c_kernel\n{\npublic:\n  static auto constant() { return 0.; }\n};\n"],
+        {"template <typename R> class c_kernel\n{\npublic:\n  static auto constant() { return 0.; }\n};\n", "#pragma once\n\n#include \"kernel.hh\"\n"}];
+];

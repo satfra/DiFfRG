@@ -19,7 +19,7 @@ containsAll[text_String, patterns_List] :=
     AllTrue[patterns, StringContainsQ[text, #] &];
 
 generatesSecondOrderComplexAD[] :=
-    Module[{tmp, header, kernelHeader, adGet, constructor},
+    Module[{tmp, header, kernelHeader, kernelImpl, adGet, constructor},
         tmp = FileNameJoin[{AUMPTestTempDirectory[], "generated"}];
         CreateDirectory[tmp];
         SetFlowDirectory[tmp <> "/"];
@@ -44,6 +44,7 @@ generatesSecondOrderComplexAD[] :=
         ];
         header = Import[FileNameJoin[{tmp, "flows", "pion", "pion.hh"}], "Text"];
         kernelHeader = Import[FileNameJoin[{tmp, "flows", "pion", "kernel.hh"}], "Text"];
+        kernelImpl = Import[FileNameJoin[{tmp, "flows", "pion", "kernel_impl.hh"}], "Text"];
         adGet = Import[FileNameJoin[{tmp, "flows", "pion", "src", "AD_get.cc"}], "Text"];
         constructor = Import[FileNameJoin[{tmp, "flows", "pion", "src", "constructor.cc"}], "Text"];
 
@@ -59,6 +60,10 @@ generatesSecondOrderComplexAD[] :=
         ] &&
             StringCount[kernelHeader, "static KOKKOS_INLINE_FUNCTION"] === 8 &&
             StringFreeQ[kernelHeader, "KOKKOS_FORCEINLINE_FUNCTION"] &&
+            (* an AD parameter is `auto`, so kernel() is a function template and keeps its deduced return type *)
+            StringContainsQ[kernelHeader, "static KOKKOS_INLINE_FUNCTION auto kernel(const double& l1, const double& k, const double& T, const auto& mpi2);"] &&
+            StringContainsQ[kernelImpl, "template<typename _Regulator>\nKOKKOS_INLINE_FUNCTION auto pion_kernel<_Regulator>::kernel(const double& l1, const double& k, const double& T, const auto& mpi2)"] &&
+            StringStartsQ[adGet, "#include \"../kernel_impl.hh\""] &&
             containsAll[
                 adGet,
                 {
@@ -84,7 +89,7 @@ AUMPTestCase["MakeKernel emits second-order complex AD get wrappers", {"make-ker
 (* A float ComputeType must leave no double in the kernel (it would promote the arithmetic back),
    while map()/get() keep double destinations for the caller's state vectors. *)
 generatesFloatKernel[typeOption_] :=
-    Module[{tmp, header, kernelHeader},
+    Module[{tmp, header, kernelHeader, kernelImpl},
         tmp = FileNameJoin[{AUMPTestTempDirectory[], "generated"}];
         CreateDirectory[tmp];
         SetFlowDirectory[tmp <> "/"];
@@ -101,6 +106,7 @@ generatesFloatKernel[typeOption_] :=
         ];
         header = Import[FileNameJoin[{tmp, "flows", "fl", "fl.hh"}], "Text"];
         kernelHeader = Import[FileNameJoin[{tmp, "flows", "fl", "kernel.hh"}], "Text"];
+        kernelImpl = Import[FileNameJoin[{tmp, "flows", "fl", "kernel_impl.hh"}], "Text"];
         containsAll[
             header,
             {
@@ -109,8 +115,9 @@ generatesFloatKernel[typeOption_] :=
                 "void get(DiFfRG::complex<double>& dest"
             }
         ] &&
-            containsAll[kernelHeader, {"const float& l1", "0.5f", "complex<float>("}] &&
-            StringFreeQ[kernelHeader, "double"]
+            StringContainsQ[kernelHeader, "static KOKKOS_INLINE_FUNCTION DiFfRG::complex<float> kernel(const float& l1"] &&
+            containsAll[kernelImpl, {"const float& l1", "0.5f", "complex<float>("}] &&
+            StringFreeQ[kernelHeader <> kernelImpl, "double"]
     ];
 
 AUMPTestCase["MakeKernel with a float ComputeType emits a pure-float kernel", {"make-kernel", "precision", "funkit", "form"},

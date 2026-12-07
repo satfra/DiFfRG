@@ -42,9 +42,10 @@ AUMPTestCase["MakeKernelGroup emits a MultiValue integrator", {"make-kernel", "g
             "map(const std::array<double*, 2>& dest, const LinearCoordinates1D<double>& coordinates",
             "void get(DiFfRG::MultiValue<double, 2>& dest",
             "output_names{{\"first\", \"second\"}}"}]];
-        AUMPCHECK[containsAll[files["kernel.hh"], {"DiFfRG/common/multi_value.hh", "return DiFfRG::MultiValue<double, 2>("}]];
-        (* kernel() and constant() both return the pair *)
-        AUMPCHECKEqual[StringCount[files["kernel.hh"], "return DiFfRG::MultiValue<double, 2>("], 2];
+        AUMPCHECK[containsAll[files["kernel.hh"], {"DiFfRG/common/multi_value.hh", "static KOKKOS_INLINE_FUNCTION DiFfRG::MultiValue<double, 2> kernel("}]];
+        (* kernel() and constant() both return the pair; the body of kernel() is in kernel_impl.hh *)
+        AUMPCHECKEqual[StringCount[files["kernel.hh"], "return DiFfRG::MultiValue<double, 2>("], 1];
+        AUMPCHECKEqual[StringCount[files["kernel_impl.hh"], "return DiFfRG::MultiValue<double, 2>("], 1];
         AUMPCHECK[StringContainsQ[files["CT_map_1.cc"], "return integrator.map(dest, coordinates, k, ZA, ZB);"]];
     ];
 ];
@@ -55,7 +56,7 @@ AUMPTestCase["MakeKernelGroup with a float ComputeType still hands back double",
             "DiFfRG::MultiValue<float, 2>, grp_kernel<Regulator>",
             "map(const std::array<double*, 2>& dest",
             "void get(DiFfRG::MultiValue<double, 2>& dest"}]];
-        AUMPCHECK[StringContainsQ[files["kernel.hh"], "return DiFfRG::MultiValue<float, 2>("]];
+        AUMPCHECK[StringContainsQ[files["kernel_impl.hh"], "return DiFfRG::MultiValue<float, 2>("]];
     ];
 ];
 
@@ -74,6 +75,15 @@ AUMPTestCase["MakeKernelGroup rejects what it does not support", {"make-kernel",
     AUMPCHECKAbort[MakeKernelGroup[{{ZA[p], "same"}, {ZB[p], "same"}}, "Name" -> "grp"]];
 ];
 
+AUMPTestCase["MakeKernel and MakeKernelGroup abort on an unknown option", {"make-kernel", "group", "abort"},
+    AUMPCHECKAbort[groupOf["NoSuchOption" -> True]];
+    AUMPCHECKAbort[MakeKernel[ZA[p], 0, "Name" -> "k", "NoSuchOption" -> True]];
+    AUMPCHECKAbort[MakeKernel[ZA[p], "Name" -> "k", "NoSuchOption" -> True]];
+    AUMPCHECKMessage[CheckAbort[groupOf["NoSuchOption" -> True], Null], MakeKernel::UnknownOption];
+    AUMPCHECKMessage[CheckAbort[MakeKernel[ZA[p], 0, "Name" -> "k", "NoSuchOption" -> True], Null], MakeKernel::UnknownOption];
+    AUMPCHECKMessage[CheckAbort[MakeKernel[ZA[p], "Name" -> "k", "NoSuchOption" -> True], Null], MakeKernel::UnknownOption];
+];
+
 AUMPTestCase["SharedGrids shares the coordinate transform and checks the grid", {"make-kernel", "shared-grids", "funkit"},
     Module[{files},
         files = generateFlow["sg", MakeKernel[ZA[l1] * ZB[l1] + ZA[p] / (l1^2 + k^2),
@@ -81,8 +91,8 @@ AUMPTestCase["SharedGrids shares the coordinate transform and checks the grid", 
             "IntegrationVariables" -> {"l1"}, "Coordinates" -> {"LinearCoordinates1D<double>"}, "CoordinateArguments" -> {"p"},
             "Parameters" -> $groupParameters, "SharedGrids" -> {{ZA, ZB}}]&];
         (* l1 is transformed once for ZA and ZB; p is looked up once and keeps the plain call *)
-        AUMPCHECKEqual[StringCount[files["kernel.hh"], ".index(l1)"], 1];
-        AUMPCHECK[containsAll[files["kernel.hh"], {"ZA.at(_gix1)", "ZB.at(_gix1)", "ZA(p)"}]];
+        AUMPCHECKEqual[StringCount[files["kernel_impl.hh"], ".index(l1)"], 1];
+        AUMPCHECK[containsAll[files["kernel_impl.hh"], {"ZA.at(_gix1)", "ZB.at(_gix1)", "ZA(p)"}]];
         AUMPCHECK[containsAll[files["CT_map_1.cc"], {
             "#if !defined(NDEBUG) || defined(DIFFRG_CHECK_SHARED_GRIDS)",
             "DiFfRG::check_shared_grid(\"ZA, ZB\", ZA, ZB);"}]];
@@ -97,7 +107,8 @@ AUMPTestCase["Without SharedGrids nothing is shared or checked", {"make-kernel",
             "Name" -> "sg", "Integrator" -> "DiFfRG::Integrator_p2", "d" -> 4,
             "IntegrationVariables" -> {"l1"}, "Coordinates" -> {"LinearCoordinates1D<double>"}, "CoordinateArguments" -> {"p"},
             "Parameters" -> $groupParameters]&];
-        AUMPCHECK[StringFreeQ[files["kernel.hh"], "_gix"]];
+        AUMPCHECK[StringFreeQ[files["kernel.hh"] <> files["kernel_impl.hh"], "_gix"]];
+        AUMPCHECK[StringContainsQ[files["kernel_impl.hh"], "ZA(l1)"]];
         AUMPCHECK[StringFreeQ[files["CT_map_1.cc"], "check_shared_grid"]];
     ];
 ];
@@ -159,5 +170,44 @@ AUMPTestCase["a float kernel names the single-precision handle", {"make-kernel",
     Module[{files = generateFlow["grp", groupOf["ComputeType" -> "float"]&]},
         AUMPCHECK[StringContainsQ[files["kernel.hh"],
             "const DiFfRG::kernel_handle_t<SplineInterpolator1D<double, LinearCoordinates1D<double>>, float>& ZA"]];
+    ];
+];
+
+(* kernel.hh holds the complete class but only declares kernel(); its body is in kernel_impl.hh, which only the
+   sources that evaluate the kernel include. constructor.cc, and everything that includes <Name>.hh, compiles
+   without it. *)
+AUMPTestCase["the kernel body is compiled only where the kernel is evaluated", {"make-kernel", "kernel-impl", "funkit"},
+    Module[{files},
+        files = generateFlow["ki", MakeKernel[ZA[l1] / (l1^2 + k^2), ZA[p],
+            "Name" -> "ki", "Integrator" -> "DiFfRG::Integrator_p2", "d" -> 4, "MapPoints" -> True,
+            "IntegrationVariables" -> {"l1"}, "Coordinates" -> {"LinearCoordinates1D<double>"}, "CoordinateArguments" -> {"p"},
+            "Parameters" -> $groupParameters]&];
+        (* the declaration names the compute type, so constructor.cc needs no body to deduce it from *)
+        AUMPCHECK[StringContainsQ[files["kernel.hh"], RegularExpression[
+            "static KOKKOS_INLINE_FUNCTION double kernel\\(const double& l1, const double& p, const double& k, [^;{]*\\);"]]];
+        AUMPCHECK[StringFreeQ[files["kernel.hh"], "ZA(l1)"]];
+        (* constant() stays in the class: provides_constant reads its return type *)
+        AUMPCHECK[containsAll[files["kernel.hh"], {"static KOKKOS_INLINE_FUNCTION auto constant(", "ZA(p)"}]];
+        AUMPCHECK[containsAll[files["kernel_impl.hh"], {
+            "#include \"kernel.hh\"",
+            "template<typename _Regulator>\nKOKKOS_INLINE_FUNCTION double ki_kernel<_Regulator>::kernel(const double& l1",
+            "ZA(l1)"}]];
+        AUMPCHECK[StringStartsQ[files["constructor.cc"], "#include \"../kernel.hh\""]];
+        AUMPCHECK[StringFreeQ[files["constructor.cc"], "kernel_impl.hh"]];
+        AUMPCHECK[StringFreeQ[files["ki.hh"], "kernel_impl.hh"]];
+        Scan[AUMPCHECK[StringStartsQ[files[#], "#include \"../kernel_impl.hh\""]]&, {"CT_get.cc", "CT_map_1.cc", "CT_map_points.cc"}];
+    ];
+];
+
+(* a preprocessor line of the "KernelBody", e.g. an #error that keeps an unfinished flow from building, stays
+   with the body *)
+AUMPTestCase["a preprocessor line of the KernelBody goes to kernel_impl.hh", {"make-kernel", "kernel-impl", "funkit"},
+    Module[{files},
+        files = generateFlow["kb", MakeKernel[ZA[l1], "KernelBody" -> "#error unfinished",
+            "Name" -> "kb", "Integrator" -> "DiFfRG::Integrator_p2", "d" -> 4,
+            "IntegrationVariables" -> {"l1"}, "Coordinates" -> {"LinearCoordinates1D<double>"}, "CoordinateArguments" -> {"p"},
+            "Parameters" -> $groupParameters]&];
+        AUMPCHECK[StringContainsQ[files["kernel_impl.hh"], "compute;\n  #error unfinished\n"]];
+        AUMPCHECK[StringFreeQ[files["kernel.hh"], "#error"]];
     ];
 ];
