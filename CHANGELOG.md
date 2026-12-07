@@ -31,6 +31,14 @@
   integral at `dest.size()` points in one launch, each argument either shared or one value per point (a
   `PointSpan` or `std::vector`). Rank-local, unlike `map()`. `MakeKernel[..., "MapPoints" -> True]` emits the
   wrappers (`CT_map_points.cc`, `AD_map_points.cc`).
+- A generated flow keeps the body of `kernel()` in `kernel_impl.hh`, which only the sources that evaluate the kernel
+  include (`src/CT_*.cc`, `src/AD_*.cc`). `kernel.hh` still holds the complete kernel class, with `kernel()` declared,
+  so `<Name>.hh`, `src/constructor.cc` and everything that includes the flows no longer compile the integrand. The
+  declaration returns a group's `MultiValue`, or the `"ComputeType"` with the `Integrator_p2` and `Integrator_fT_p2`
+  integrators, which convert the kernel value to it anyway; otherwise (`IntegratorLat`, `Integrator_fT`, `auto`
+  parameters as with AD) it stays `auto`. **Migration:** regenerate the flows, NumTracer flows with a NumTracer that
+  writes the same layout. A script that replaces a flow's `kernel.hh` by a class with the bodies inside must split it
+  with `SplitKernelHeader` (from the package of `MakeKernel`), or the build fails with `kernel()` defined twice.
 - **Added:** `/discretization/batched/max_stacked_points` bounds the points of one stacked AD evaluation.
 - **Added:** hoisted finite-temperature kernels. A kernel that also provides `pre()`/`post()` and a `pre_reads`
   mask (`kernel_has_pre`, emitted by NumTracer with `"Hoist" -> True`) has the part of its integrand that depends
@@ -314,6 +322,15 @@
 
 ### Fixed
 
+- The blocking `get(NT &dest, ...)` of `QuadratureIntegrator`, `QuadratureIntegrator_fT` and `IntegratorLat` on
+  `GPU_exec` and `KokkosHost_exec` can be called from several threads on one instance (it locks; the cost is within
+  noise). Concurrent calls used to share one result buffer and the hoisted-kernel and point tables, giving wrong
+  results or heap corruption. Copies of an integrator no longer share these buffers, the `map()` caches or the
+  Matsubara nodes of `QuadratureIntegrator_fT`: an original and its copy used in turn at different arguments read
+  each other's tables, and `set_T()` on a copy changed the original. The asynchronous `get()` overloads and
+  `map()` must still not run concurrently on one instance.
+- `MakeKernel` and `MakeKernelGroup` abort on an option they do not know (`MakeKernel::UnknownOption`) instead of
+  generating without it.
 - Finite-T frequency sums no longer lose the thermal content of a light scale when the node budget runs out.
   Beyond `max_matsubara_size` the integrators replaced the Matsubara sum by the T = 0 integral, judged only by
   the heavy scale `typical_E`, so a summand with a scale below T next to one far above it (k << T << typical_E,

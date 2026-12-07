@@ -187,16 +187,17 @@ MakeKernel[
 
 ```
 flows/V/
-├── kernel.hh          # V_kernel<Regulator>: the integrand
+├── kernel.hh          # V_kernel<Regulator>: the kernel class, which declares the integrand kernel()
+├── kernel_impl.hh     # the body of kernel(), i.e. the integrand
 ├── V.hh               # V_integrator: holds the Integrator_p2 instances + get(...)
 ├── sources.m          # list of generated source files (for CMake)
 └── src/
-    ├── constructor.cc # V_integrator::V_integrator(...)
-    ├── CT_get.cc      # double evaluation
-    └── AD_get.cc      # autodiff::real evaluation (Jacobian)
+    ├── constructor.cc # V_integrator::V_integrator(...), includes kernel.hh
+    ├── CT_get.cc      # double evaluation, includes kernel_impl.hh
+    └── AD_get.cc      # autodiff::real evaluation (Jacobian), includes kernel_impl.hh
 ```
 
-Splitting the `get` methods into separate translation units keeps compile times manageable, since the integrand expressions can be large.
+Splitting the `get` methods into separate translation units keeps compile times manageable, since the integrand expressions can be large. For the same reason the integrand is in `kernel_impl.hh`, which only the units that evaluate it include: `V.hh`, the constructor and the rest of your code see the complete kernel class in `kernel.hh`, but not the body of `kernel()`.
 
 ## Aggregating the kernels with `UpdateFlows`
 
@@ -228,7 +229,7 @@ public:
 
 ## A look at the generated code
 
-The integrand lives in `flows/V/kernel.hh` as a static, inlineable function templated on the regulator:
+The integrand is a static, inlineable member function of a class templated on the regulator. `flows/V/kernel.hh` holds the class and declares the function,
 
 ```cpp
 template <typename _Regulator> class V_kernel
@@ -238,20 +239,31 @@ public:
 
   static KOKKOS_INLINE_FUNCTION auto
   kernel(const double &l1, const auto &k, const auto &N, const auto &T,
-         const auto &m2Pi, const auto &m2Sigma)
-  {
-    using namespace DiFfRG;
-    using namespace DiFfRG::compute;
-    const auto _interp2 = CothFiniteT(sqrt(powr<2>(l1) + m2Pi    + RB(powr<2>(k), powr<2>(l1))), T);
-    const auto _interp3 = RBdot(powr<2>(k), powr<2>(l1));
-    const auto _interp4 = CothFiniteT(sqrt(powr<2>(l1) + m2Sigma + RB(powr<2>(k), powr<2>(l1))), T);
-    // 0.25 * RBdot * [ (N-1) coth(ε_π)/ε_π + coth(ε_σ)/ε_σ ]
-    ...
-  }
+         const auto &m2Pi, const auto &m2Sigma);
 
   static KOKKOS_INLINE_FUNCTION auto constant(...) { return 0.; }
 };
 ```
+
+and `flows/V/kernel_impl.hh` defines it:
+
+```cpp
+template <typename _Regulator>
+KOKKOS_INLINE_FUNCTION auto
+V_kernel<_Regulator>::kernel(const double &l1, const auto &k, const auto &N, const auto &T,
+                             const auto &m2Pi, const auto &m2Sigma)
+{
+  using namespace DiFfRG;
+  using namespace DiFfRG::compute;
+  const auto _interp2 = CothFiniteT(sqrt(powr<2>(l1) + m2Pi    + RB(powr<2>(k), powr<2>(l1))), T);
+  const auto _interp3 = RBdot(powr<2>(k), powr<2>(l1));
+  const auto _interp4 = CothFiniteT(sqrt(powr<2>(l1) + m2Sigma + RB(powr<2>(k), powr<2>(l1))), T);
+  // 0.25 * RBdot * [ (N-1) coth(ε_π)/ε_π + coth(ε_σ)/ε_σ ]
+  ...
+}
+```
+
+The declaration names the return type where that cannot change a result: a kernel group's `MultiValue`, and the `"ComputeType"` for the `Integrator_p2` and `Integrator_fT_p2` integrators, which convert the kernel value to it anyway. Otherwise it stays `auto`; with `auto` parameters, as here, `kernel()` is a function template and its return type is deduced from the body.
 
 This is exactly the bosonic O(N) threshold structure: $N-1$ Goldstone (pion) contributions plus one radial (sigma) contribution, weighted by the regulator-derivative $\partial_t R_k$ and the finite-$T$ $\coth$ factors. The `KOKKOS_INLINE_FUNCTION` markers make the kernel usable on both CPU and GPU backends while leaving the final inlining decision to the compiler.
 

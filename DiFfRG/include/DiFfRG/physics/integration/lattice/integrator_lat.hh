@@ -3,6 +3,7 @@
 // DiFfRG
 #include <DiFfRG/common/config_tree.hh>
 #include <DiFfRG/common/kokkos.hh>
+#include <DiFfRG/common/per_instance.hh>
 #include <DiFfRG/common/quadrature/quadrature_provider.hh>
 #include <DiFfRG/common/tbb.hh>
 #include <DiFfRG/physics/integration/abstract_integrator.hh>
@@ -12,6 +13,7 @@
 // std
 #include <algorithm>
 #include <array>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 
@@ -114,6 +116,8 @@ namespace DiFfRG
    *
    * map() is distributed over MPI ranks like that of QuadratureIntegrator. map_points() is not provided.
    *
+   * Several threads may call the blocking get(NT &, ...) on one instance at once (the calls take turns), but not map().
+   *
    * Example:
    * @code
    * struct MyKernel { // even in every q_i
@@ -195,16 +199,16 @@ namespace DiFfRG
       requires internal::accepts_args<NT, KERNEL, ctype, d, T...>
     void get(NT &dest, const T &...t) const
     {
-      if (!m_result_views_initialized) {
-        m_result_view = Kokkos::View<NT, typename ExecutionSpace::memory_space>("IntegratorLat_result");
-        m_result_host = Kokkos::create_mirror_view(m_result_view);
-        m_result_views_initialized = true;
+      std::lock_guard<std::mutex> lock(m_get_mutex.value);
+      if (!m_result_view.value.is_allocated()) {
+        m_result_view.value = Kokkos::View<NT, typename ExecutionSpace::memory_space>("IntegratorLat_result");
+        m_result_host.value = Kokkos::create_mirror_view(m_result_view.value);
       }
-      reduce(m_space, m_result_view, t...);
-      Kokkos::deep_copy(m_space, m_result_host, m_result_view);
+      reduce(m_space, m_result_view.value, t...);
+      Kokkos::deep_copy(m_space, m_result_host.value, m_result_view.value);
       m_space.fence();
       check_device_errors("IntegratorLat::get");
-      dest = m_result_host();
+      dest = m_result_host.value();
     }
 
     /// Single-precision summation handing back a double result.
@@ -323,10 +327,9 @@ namespace DiFfRG
       requires internal::is_map_result<OT, NT>
     auto map_dist(OT *dest, const Coordinates &coordinates, const Args &...args)
     {
-      internal::staged_map(m_space, m_staging.template get<OT>(), dest, coordinates.size(),
-                           [this, coordinates, args...](const auto &view) {
-                             this->map(this->m_space, view, coordinates, args...);
-                           });
+      internal::staged_map(
+          m_space, m_staging.value.template get<OT>(), dest, coordinates.size(),
+          [this, coordinates, args...](const auto &view) { this->map(this->m_space, view, coordinates, args...); });
       return m_space;
     }
 
@@ -374,10 +377,13 @@ namespace DiFfRG
     /// Mutable because the const get() issues work on it: which stream a launch goes to is not part
     /// of the integrator's logical state.
     mutable ExecutionSpace m_space;
-    mutable internal::MapStagingSet<NT, ExecutionSpace> m_staging;
-    mutable Kokkos::View<NT, typename ExecutionSpace::memory_space> m_result_view;
-    mutable typename Kokkos::View<NT, typename ExecutionSpace::memory_space>::host_mirror_type m_result_host;
-    mutable bool m_result_views_initialized = false;
+    // The result buffers of map(), and the lock and the result buffers of get(NT &, ...), created on first use; copies
+    // do not share them.
+    mutable PerInstance<internal::MapStagingSet<NT, ExecutionSpace>> m_staging;
+    mutable PerInstance<std::mutex> m_get_mutex;
+    mutable PerInstance<Kokkos::View<NT, typename ExecutionSpace::memory_space>> m_result_view;
+    mutable PerInstance<typename Kokkos::View<NT, typename ExecutionSpace::memory_space>::host_mirror_type>
+        m_result_host;
   };
 
   /**

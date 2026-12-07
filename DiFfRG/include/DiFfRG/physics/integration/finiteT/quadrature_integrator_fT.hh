@@ -3,6 +3,7 @@
 // DiFfRG
 #include <DiFfRG/common/kokkos.hh>
 #include <DiFfRG/common/mpi.hh>
+#include <DiFfRG/common/per_instance.hh>
 #include <DiFfRG/common/quadrature/quadrature_provider.hh>
 #include <DiFfRG/common/tbb.hh>
 #include <DiFfRG/common/tuples.hh>
@@ -18,6 +19,7 @@
 
 // std
 #include <cstdio>
+#include <mutex>
 #include <string>
 
 namespace DiFfRG
@@ -83,6 +85,9 @@ namespace DiFfRG
    * `/integration/max_matsubara_size` nodes, the sum is replaced by the integral \f$\int dq_0/(2\pi)\f$, its
    * \f$T \to 0\f$ limit. For kernels with the matsubara_finite_extent or matsubara_split traits the modes below the
    * frequency cutoff may instead be summed exactly.
+   *
+   * Several threads may call the blocking get(NT &, ...) on one instance at once (the calls take turns); the other
+   * get() overloads, map() and map_points() must not run concurrently on one instance.
    *
    * @tparam dim number of box variables plus one for the frequency
    * @tparam NT type of the result
@@ -475,16 +480,16 @@ namespace DiFfRG
      */
     template <typename... T> void get(NT &dest, const T &...t) const
     {
-      if (!m_result_views_initialized) {
-        m_result_view = Kokkos::View<NT, typename ExecutionSpace::memory_space>("result");
-        m_result_host = Kokkos::create_mirror_view(m_result_view);
-        m_result_views_initialized = true;
+      std::lock_guard<std::mutex> lock(m_get_mutex.value);
+      if (!m_result_view.value.is_allocated()) {
+        m_result_view.value = Kokkos::View<NT, typename ExecutionSpace::memory_space>("result");
+        m_result_host.value = Kokkos::create_mirror_view(m_result_view.value);
       }
-      get(space, m_result_view, t...);
-      Kokkos::deep_copy(space, m_result_host, m_result_view);
+      get(space, m_result_view.value, t...);
+      Kokkos::deep_copy(space, m_result_host.value, m_result_view.value);
       space.fence();
       check_device_errors("QuadratureIntegrator_fT::get");
-      dest = m_result_host();
+      dest = m_result_host.value();
     }
 
     /// Single-precision integration handing back a double result.
@@ -585,15 +590,15 @@ namespace DiFfRG
       {
         bool needs_realloc = false;
         for (size_t i = 0; i < 1 + dim; ++i)
-          needs_realloc |= (extents[i] > m_cache_extents[i]);
+          needs_realloc |= (extents[i] > m_cache_extents.value[i]);
         if (needs_realloc) {
           for (size_t i = 0; i < 1 + dim; ++i)
-            m_cache_extents[i] = std::max(m_cache_extents[i], extents[i]);
-          m_cache = make_kokkos_nd_view<1 + dim, NT, ExecutionSpace>("cache", m_cache_extents);
+            m_cache_extents.value[i] = std::max(m_cache_extents.value[i], extents[i]);
+          m_cache.value = make_kokkos_nd_view<1 + dim, NT, ExecutionSpace>("cache", m_cache_extents.value);
         }
       }
       // Create a Restrict-tagged alias of the cache for no-alias optimization
-      const auto cache = KokkosNDViewRestrict<1 + dim, NT, ExecutionSpace>(m_cache);
+      const auto cache = KokkosNDViewRestrict<1 + dim, NT, ExecutionSpace>(m_cache.value);
 
       constexpr bool handles = internal::map_takes_handles<NT, KERNEL, ctype, dim, Coordinates, Args...>;
       internal::check_kernel_precision<handles, ctype, Args...>();
@@ -629,11 +634,11 @@ namespace DiFfRG
           }
         }
         const size_t need = integral_view.size() * cdim;
-        if (m_positions_key != key || m_positions.extent(0) < need) {
-          if (m_positions.extent(0) < need)
-            m_positions = Kokkos::View<ctype *, typename ExecutionSpace::memory_space>(
+        if (m_positions_key.value != key || m_positions.value.extent(0) < need) {
+          if (m_positions.value.extent(0) < need)
+            m_positions.value = Kokkos::View<ctype *, typename ExecutionSpace::memory_space>(
                 Kokkos::view_alloc(space, Kokkos::WithoutInitializing, "QuadratureIntegrator_fT_positions"), need);
-          const auto pos_fill = m_positions;
+          const auto pos_fill = m_positions.value;
           const auto coords = coordinates;
           Kokkos::parallel_for(
               "QuadratureIntegrator_fT_fill_positions",
@@ -642,10 +647,10 @@ namespace DiFfRG
                 for (size_t d = 0; d < cdim; ++d)
                   pos_fill(i * cdim + d) = p[d];
               });
-          m_positions_key = key;
+          m_positions_key.value = key;
         }
       }
-      const auto pos_view = m_positions;
+      const auto pos_view = m_positions.value;
       using pos_ctype = typename Coordinates::ctype;
       // Runtime copy for the team lambda below: its constant() evaluation runs once per team, so a
       // plain branch there costs nothing and avoids nvcc's fragile handling of if-constexpr inside
@@ -1032,7 +1037,7 @@ namespace DiFfRG
     auto map_dist(OT *dest, const Coordinates &coordinates, const Args &...args)
     {
       internal::staged_map(
-          space, m_staging.template get<OT>(), dest, coordinates.size(),
+          space, m_staging.value.template get<OT>(), dest, coordinates.size(),
           [this, coordinates, args...](const auto &view) { this->map(this->space, view, coordinates, args...); });
       return space;
     }
@@ -1042,7 +1047,7 @@ namespace DiFfRG
     auto map_dist(const std::array<OT *, N> &dest, const Coordinates &coordinates, const Args &...args)
     {
       internal::staged_map(
-          space, m_staging.template get<MultiValue<OT, N>>(), dest, coordinates.size(),
+          space, m_staging.value.template get<MultiValue<OT, N>>(), dest, coordinates.size(),
           [this, coordinates, args...](const auto &view) { this->map(this->space, view, coordinates, args...); });
       return space;
     }
@@ -1054,7 +1059,7 @@ namespace DiFfRG
       if (n == 0) return;
       constexpr bool handles = internal::takes_handles<NT, KERNEL, ctype, dim, T...>;
       internal::check_kernel_precision<handles, ctype, T...>();
-      const auto device_args = m_map_points.template stage<ctype, handles>(space, n, args...);
+      const auto device_args = m_map_points.value.template stage<ctype, handles>(space, n, args...);
       if constexpr (can_hoist) {
         // Hoisted unless pre() reads an argument given per point.
         bool hoist = true;
@@ -1065,12 +1070,12 @@ namespace DiFfRG
           PT *table = pre_table_storage<PT>();
           m_pre_table.refresh(pre_table_key<PT>(sdim + 1, args.value...), space, space,
                               [&] { fill_pre_table_points(table, device_args); });
-          m_map_points.run(space, dest,
-                           [&](const auto &result) { launch_map_points_hoisted(result, n, device_args, table); });
+          m_map_points.value.run(space, dest,
+                                 [&](const auto &result) { launch_map_points_hoisted(result, n, device_args, table); });
           return;
         }
       }
-      m_map_points.run(space, dest, [&](const auto &result) { launch_map_points(result, n, device_args); });
+      m_map_points.value.run(space, dest, [&](const auto &result) { launch_map_points(result, n, device_args); });
     }
 
     /**
@@ -1232,21 +1237,22 @@ namespace DiFfRG
         m_n_tail = tail_n.size();
         const size_t n = m_n_tail + fe_n.size();
 
-        if (m_split_nodes.extent(0) < n) {
-          m_split_nodes = Kokkos::View<ctype *, mem_space>(
-              Kokkos::view_alloc(Kokkos::WithoutInitializing, "QuadratureIntegrator_fT_split_nodes"), n);
-          m_split_weights = Kokkos::View<ctype *, mem_space>(
-              Kokkos::view_alloc(Kokkos::WithoutInitializing, "QuadratureIntegrator_fT_split_weights"), n);
-        }
+        // The two halves come from different rules, so unlike every other node list this one is not a view into the
+        // provider's cache. It is allocated anew on each refresh and never written in place, as copies of the
+        // integrator share it.
+        const Kokkos::View<ctype *, mem_space> split_nodes(
+            Kokkos::view_alloc(Kokkos::WithoutInitializing, "QuadratureIntegrator_fT_split_nodes"), n);
+        const Kokkos::View<ctype *, mem_space> split_weights(
+            Kokkos::view_alloc(Kokkos::WithoutInitializing, "QuadratureIntegrator_fT_split_weights"), n);
         const auto head = Kokkos::make_pair(size_t(0), m_n_tail);
         const auto tail = Kokkos::make_pair(m_n_tail, n);
-        Kokkos::deep_copy(Kokkos::subview(m_split_nodes, head), tail_n);
-        Kokkos::deep_copy(Kokkos::subview(m_split_weights, head), tail_w);
-        Kokkos::deep_copy(Kokkos::subview(m_split_nodes, tail), fe_n);
-        Kokkos::deep_copy(Kokkos::subview(m_split_weights, tail), fe_w);
+        Kokkos::deep_copy(Kokkos::subview(split_nodes, head), tail_n);
+        Kokkos::deep_copy(Kokkos::subview(split_weights, head), tail_w);
+        Kokkos::deep_copy(Kokkos::subview(split_nodes, tail), fe_n);
+        Kokkos::deep_copy(Kokkos::subview(split_weights, tail), fe_w);
 
-        matsubara_nodes = Kokkos::View<const ctype *, mem_space>(m_split_nodes, Kokkos::make_pair(size_t(0), n));
-        matsubara_weights = Kokkos::View<const ctype *, mem_space>(m_split_weights, Kokkos::make_pair(size_t(0), n));
+        matsubara_nodes = split_nodes;
+        matsubara_weights = split_weights;
       } else {
         m_n_tail = 0;
         matsubara_nodes = fe_rule->template sum_nodes<mem_space>();
@@ -1319,9 +1325,6 @@ namespace DiFfRG
     ctype m_freq_cutoff = 0;
     /// Nodes before the boundary of the concatenated axis of a split kernel; 0 when not split.
     size_t m_n_tail = 0;
-    /// Owned concatenation [tail | finite-extent]; the two halves come from different rules, so
-    /// unlike every other node list this one cannot be a view into the provider's cache.
-    Kokkos::View<ctype *, typename ExecutionSpace::memory_space> m_split_nodes, m_split_weights;
     bool m_allow_exact = false;
     bool m_using_exact = false;
     ctype m_extent_margin = 1;
@@ -1329,20 +1332,25 @@ namespace DiFfRG
     Kokkos::View<const ctype *, typename ExecutionSpace::memory_space> matsubara_nodes;
     Kokkos::View<const ctype *, typename ExecutionSpace::memory_space> matsubara_weights;
 
+    // The caches and buffers of map() and map_points(), created on first use. Copies do not share them, or an original
+    // and its copy would overwrite each other's, e.g. the positions of one coordinate system with those of another.
+    //
     // Persistent view caches to avoid per-call GPU memory allocation
-    mutable KokkosNDView<1 + dim, NT, ExecutionSpace> m_cache;
-    mutable device::array<size_t, 1 + dim> m_cache_extents{};
+    mutable PerInstance<KokkosNDView<1 + dim, NT, ExecutionSpace>> m_cache;
+    mutable PerInstance<device::array<size_t, 1 + dim>> m_cache_extents;
     // Cached external positions for map(): one forward() per grid point instead of per thread.
     // Keyed on the coordinates' to_string() identity; flat layout [grid_point * cdim + d].
-    mutable Kokkos::View<ctype *, typename ExecutionSpace::memory_space> m_positions;
-    mutable std::string m_positions_key;
-    mutable internal::MapStagingSet<NT, ExecutionSpace> m_staging;
+    mutable PerInstance<Kokkos::View<ctype *, typename ExecutionSpace::memory_space>> m_positions;
+    mutable PerInstance<std::string> m_positions_key;
+    mutable PerInstance<internal::MapStagingSet<NT, ExecutionSpace>> m_staging;
     // map_points() buffers, separate from map()'s, whose staging may still be pending in a DeferredMaps scope.
-    internal::MapPointsBuffers<NT, ExecutionSpace> m_map_points;
+    PerInstance<internal::MapPointsBuffers<NT, ExecutionSpace>> m_map_points;
     MapPointsPolicy m_map_points_policy = MapPointsPolicy::automatic;
-    mutable Kokkos::View<NT, typename ExecutionSpace::memory_space> m_result_view;
-    mutable typename Kokkos::View<NT, typename ExecutionSpace::memory_space>::host_mirror_type m_result_host;
-    mutable bool m_result_views_initialized = false;
+    // The lock and the result buffers of get(NT &, ...), created on first use; copies do not share them.
+    mutable PerInstance<std::mutex> m_get_mutex;
+    mutable PerInstance<Kokkos::View<NT, typename ExecutionSpace::memory_space>> m_result_view;
+    mutable PerInstance<typename Kokkos::View<NT, typename ExecutionSpace::memory_space>::host_mirror_type>
+        m_result_host;
     // The pre() table of a hoisted kernel (see kernel_has_pre).
     internal::PreTable<ExecutionSpace> m_pre_table;
   };
