@@ -26,12 +26,14 @@
 #include <deal.II/lac/sparsity_pattern.h>
 #include <deal.II/numerics/fe_field_function.h>
 #include <deal.II/numerics/rtree.h>
+#include <iomanip>
 #include <limits>
 #include <map>
 #include <memory>
 #include <numeric>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <tbb/tbb.h>
 #include <type_traits>
@@ -77,6 +79,14 @@ namespace DiFfRG
 
   namespace internal
   {
+    /// The end point of a rejected direct EoM refinement, kept to explain a failed search.
+    template <int dim> struct EoMRejection {
+      dealii::Point<dim> point;
+      std::array<double, dim> value{};
+      double residual = std::numeric_limits<double>::infinity();
+      const char *reason = nullptr;
+    };
+
     using namespace dealii;
 
     /**
@@ -1165,11 +1175,15 @@ namespace DiFfRG
     refine_direct_eom_candidate(const Field &field, dealii::Point<dim> point, const dealii::Point<dim> &lo,
                                 const dealii::Point<dim> &hi, const dealii::Point<dim> &lower,
                                 const dealii::Point<dim> &upper, const std::array<int, dim> &fixed,
-                                const Config::EoMConfig &config)
+                                const Config::EoMConfig &config, EoMRejection<dim> *rejection = nullptr)
     {
       using Matrix = Eigen::Matrix<double, dim, dim>;
       using Value = Eigen::Matrix<double, dim, 1>;
       const double tolerance = std::max(config.abs_tol, 100. * std::numeric_limits<double>::epsilon());
+      // Free coordinates in which Newton has converged in position: its last full step, rejected because the residual
+      // no longer decreased, is within a few ulps of the point. Their residual is at the roundoff of the EoM terms (e.g.
+      // V'(rho) - c/sigma with V' ~ 1e7 cannot get below ~1e-9) and may stay above the tolerance.
+      std::array<bool, dim> converged_in_position{};
       std::array<unsigned int, dim> free_storage{};
       unsigned int n_free = 0;
       for (unsigned int d = 0; d < dim; ++d)
@@ -1246,11 +1260,28 @@ namespace DiFfRG
             break;
           }
         }
-        if (!accepted) break;
+        if (!accepted) {
+          for (uint i = 0; i < free.size(); ++i)
+            converged_in_position[free[i]] =
+                std::abs(direction[i]) <= 16. * std::numeric_limits<double>::epsilon() * std::abs(point[free[i]]);
+          break;
+        }
       }
-      if (!value.allFinite()) return std::nullopt;
+      const auto reject = [&](const double residual, const char *reason) -> std::optional<EoMCandidate<dim>> {
+        if (rejection && !(residual >= rejection->residual)) {
+          rejection->point = point;
+          for (uint d = 0; d < dim; ++d)
+            rejection->value[d] = value[d];
+          rejection->residual = residual;
+          rejection->reason = reason;
+        }
+        return std::nullopt;
+      };
+      if (!value.allFinite()) return reject(std::numeric_limits<double>::infinity(), "non-finite EoM");
       EoMCandidate<dim> candidate;
       candidate.point = point;
+      // the residual tested against the tolerance; candidate.residual keeps every coordinate
+      double residual = 0.;
       for (uint d = 0; d < dim; ++d) {
         const double distance_tolerance = eom_boundary_distance_tolerance(lower[d], upper[d]);
         if (point[d] - lower[d] <= distance_tolerance)
@@ -1261,12 +1292,14 @@ namespace DiFfRG
                                  : candidate.active_bounds[d] == 1 ? std::max(0., value[d])
                                                                    : std::abs(value[d]);
         candidate.residual = std::max(candidate.residual, violation);
+        if (!(candidate.active_bounds[d] == 0 && converged_in_position[d])) residual = std::max(residual, violation);
       }
-      if (candidate.residual > tolerance) return std::nullopt;
+      if (residual > tolerance) return reject(candidate.residual, "residual above EoM_abs_tol");
       Matrix jacobian;
-      if (!eom_jacobian<dim>(field, point, lo, hi, jacobian) ||
-          !eom_locally_admissible<dim>(jacobian, value, candidate.active_bounds, tolerance))
-        return std::nullopt;
+      if (!eom_jacobian<dim>(field, point, lo, hi, jacobian))
+        return reject(candidate.residual, "no finite Jacobian");
+      if (!eom_locally_admissible<dim>(jacobian, value, candidate.active_bounds, tolerance))
+        return reject(candidate.residual, "unstable curvature");
       candidate.jacobian_skew_norm = (0.5 * (jacobian - jacobian.transpose())).norm();
       return candidate;
     }
@@ -1350,6 +1383,8 @@ namespace DiFfRG
       for (const auto &cell : dof_handler.active_cell_iterators())
         cells.push_back(cell);
       std::vector<std::vector<LocatedCandidate>> cell_candidates(cells.size());
+      // per cell, the rejected refinement closest to a root, to explain a failed search
+      std::vector<EoMRejection<dim>> cell_rejections(cells.size());
       // For the EoM u_0 on Q1 box cells, u_0 is multilinear in each cell and its range is that of its vertex values.
       // A cell whose range stays beyond the tolerance (with a roundoff margin) has no point with |u_0| <= tolerance,
       // so no seed there can return a candidate. Cells near a physical bound keep their one-sided candidates.
@@ -1445,7 +1480,8 @@ namespace DiFfRG
             }
             if (!applicable) continue;
             for (auto point : seeds) {
-              const auto solved = refine_direct_eom_candidate<dim>(field, point, lo, hi, lower, upper, fixed, config);
+              const auto solved = refine_direct_eom_candidate<dim>(field, point, lo, hi, lower, upper, fixed, config,
+                                                                   &cell_rejections[cell_index]);
               if (!solved) continue;
               auto candidate = *solved;
               point = candidate.point;
@@ -1472,6 +1508,7 @@ namespace DiFfRG
             candidates.push_back(entry.candidate);
       // Check both sides of an internal interface. A positive one-sided derivative alone can accept a false
       // minimum; the interface is not a physical constraint.
+      const size_t n_before_interface_check = candidates.size();
       candidates.erase(
           std::remove_if(candidates.begin(), candidates.end(),
                          [&](auto &candidate) {
@@ -1502,9 +1539,26 @@ namespace DiFfRG
                            return false;
                          }),
           candidates.end());
-      if (candidates.empty())
-        throw std::runtime_error("Direct EoM search found no locally admissible constrained root; refine the "
-                                 "field-space mesh or increase EoM_max_iter.");
+      if (candidates.empty()) {
+        std::ostringstream message;
+        message << std::setprecision(10) << "Direct EoM search found no locally admissible constrained root";
+        if (n_before_interface_check > 0)
+          message << " (" << n_before_interface_check << " candidate(s) failed the check across a cell interface)";
+        const EoMRejection<dim> *closest = nullptr;
+        for (const auto &rejection : cell_rejections)
+          if (rejection.reason && (!closest || rejection.residual < closest->residual)) closest = &rejection;
+        if (closest) {
+          message << "; closest rejected point (";
+          for (uint d = 0; d < dim; ++d)
+            message << (d ? ", " : "") << closest->point[d];
+          message << ") with EoM (";
+          for (uint d = 0; d < dim; ++d)
+            message << (d ? ", " : "") << closest->value[d];
+          message << "): " << closest->reason;
+        }
+        message << ". Refine the field-space mesh, or increase EoM_max_iter or EoM_abs_tol.";
+        throw std::runtime_error(message.str());
+      }
       return candidates;
     }
 

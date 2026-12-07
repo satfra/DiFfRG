@@ -703,6 +703,7 @@ namespace DiFfRG
     double stuck_t = t_start;
     uint failure_counter = 0;
     IDACallbackDiagnostics callback_diagnostics;
+    CallbackExceptionLog exception_log;
 
     // Pointer to current residual for monitoring
     VectorType residual_placeholder = spatial_y;
@@ -859,6 +860,7 @@ namespace DiFfRG
             residual = &res;
           } catch (std::exception &e) {
             callback_diagnostics.residual_exceptions++;
+            if (exception_log.should_log(e.what())) this->log.warn("Residual failed at t = {:.10f}: {}", t, e.what());
             failed = true;
           }
           // An exception is local to the rank that threw; agree before the next collective.
