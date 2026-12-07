@@ -12,10 +12,14 @@ DiFfRG simulations:
 
 ## Installation
 
-The package ships as a wheel with every DiFfRG build:
+```shell
+pip install "git+https://github.com/satfra/DiFfRG.git#subdirectory=DiFfRG/python"
+```
+
+An installed DiFfRG also carries the package of its own version:
 
 ```shell
-pip install /path/to/DiFfRG/python/dist/DiFfRG-*.whl
+pip install $HOME/.local/share/DiFfRG/python
 ```
 
 The full API reference below is generated automatically from the package

@@ -6,10 +6,18 @@ endif()
 # Copy Python files
 # ##############################################################################
 
+# Without local build and environment leftovers (the patterns match names anywhere in the tree).
 install(
   DIRECTORY ${CMAKE_SOURCE_DIR}/python
   DESTINATION ./
-  MESSAGE_NEVER)
+  MESSAGE_NEVER
+  PATTERN ".venv" EXCLUDE
+  PATTERN "build" EXCLUDE
+  PATTERN "dist" EXCLUDE
+  PATTERN "*.egg-info" EXCLUDE
+  PATTERN "__pycache__" EXCLUDE
+  PATTERN ".pytest_cache" EXCLUDE
+  PATTERN "uv.lock" EXCLUDE)
 
 # ##############################################################################
 # Install the Mathematica package (optional)

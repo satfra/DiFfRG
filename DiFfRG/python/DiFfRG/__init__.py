@@ -5,17 +5,14 @@ The DiFfRG python package is a collection of tools for the analysis of results f
 
 # Installation
 
-To install the DiFfRG python package, you can either use the wheel file provided with a local DiFfRG build:
-
 ```shell
-pip install $HOME/.local/share/DiFfRG/python/dist/DiFfRG-1.0.0-py3-none-any.whl
+pip install "git+https://github.com/satfra/DiFfRG.git#subdirectory=DiFfRG/python"
 ```
 
-or you can download the wheel file from the DiFfRG repository and install it:
+An installed DiFfRG also carries the package of its own version:
 
 ```shell
-wget https://raw.githubusercontent.com/satfra/DiFfRG/main/python/dist/DiFfRG-1.0.0-py3-none-any.whl
-pip install DiFfRG-1.0.0-py3-none-any.whl
+pip install $HOME/.local/share/DiFfRG/python
 ```
 
 # Usage
