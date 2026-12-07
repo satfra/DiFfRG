@@ -3,6 +3,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
+import pytest
+
 from DiFfRG.toolchain.cache import build_key
 from DiFfRG.toolchain.install import DiFfRGInstall
 from models import burgers, qm_lpa
@@ -49,6 +52,17 @@ def test_kt_sources():
     assert "def::OriginOddLinearExtrapolationBoundaries<Burgers>" in sources.files["model.hh"]
     assert "FV::KurganovTadmor::Assembler<Discretization, Model, Reconstructor>" in sources.files["main.cc"]
     assert sources.overlay["discretization"] == {"fe_order": 0}
+
+
+def test_non_finite_constants():
+    m = burgers()
+    m.source(lambda x, sol: {"u": np.where(x[0] > 0.5, 1.0, np.inf)})
+    assert "select(x[0] > 0.5, 1.0, INFINITY)" in m.generate(discretization="CG").files["model.hh"]
+
+    m = burgers()
+    m.source(lambda x, sol: {"u": 1.0 / (sol.functions.u - sol.functions.u)})
+    with pytest.raises(ValueError, match=r"Hook source has no C\+\+ form: .*complex infinity"):
+        m.generate(discretization="CG")
 
 
 def test_build_key(tmp_path):

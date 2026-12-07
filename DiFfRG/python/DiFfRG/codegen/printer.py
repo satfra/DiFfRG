@@ -1,6 +1,7 @@
 """Printing traced sympy expressions as C++ that works for double and for DiFfRG's AD types."""
 
 import sympy as sp
+from sympy.printing.codeprinter import PrintMethodNotImplementedError
 from sympy.printing.cxx import CXX17CodePrinter
 
 from DiFfRG.model.escape import snippet
@@ -29,14 +30,27 @@ class DiFfRGCXXPrinter(CXX17CodePrinter):
     Args:
         access: maps a sympy Symbol to its C++ expression (e.g. `fe_functions[idxf("u")]`), or returns None for
             symbols printed by name (common subexpressions).
+        hook: name of the printed hook, for error messages.
     """
 
     _ns = ""  # unqualified math functions, see STD_MATH
 
-    def __init__(self, access):
-        super().__init__({"strict": False})
+    def __init__(self, access, hook=None):
+        # strict: raise on what sympy cannot print, instead of writing it into the code as a comment and a name
+        super().__init__({"strict": True})
         self._access = access
+        self._hook = hook
         self.uses_select = False
+
+    def doprint(self, expr, assign_to=None):
+        try:
+            return super().doprint(expr, assign_to)
+        except PrintMethodNotImplementedError as e:
+            where = f"Hook {self._hook}" if self._hook else "The expression"
+            raise ValueError(f"{where} has no C++ form: {e.args[0].splitlines()[0]}") from None
+
+    def _print_ComplexInfinity(self, expr):
+        raise PrintMethodNotImplementedError("it contains complex infinity (zoo), e.g. from a division by zero.")
 
     def _print_Symbol(self, expr):
         code = self._access(expr)

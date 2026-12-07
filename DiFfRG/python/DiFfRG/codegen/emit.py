@@ -153,7 +153,7 @@ def _bindings(kinds):
 
 def emit_hook(trace, model, cpp_hook):
     """The C++ member function for a traced hook."""
-    printer = DiFfRGCXXPrinter(_access_function(cpp_hook, model))
+    printer = DiFfRGCXXPrinter(_access_function(cpp_hook, model), hook=trace.spec.name)
     outputs = trace.outputs
     replacements, reduced = sp.cse([o.expr for o in outputs], symbols=sp.numbered_symbols("cse"), order="canonical")
 

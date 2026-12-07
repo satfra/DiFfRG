@@ -22,18 +22,33 @@ class Unset:
 
 
 def _kind(value):
-    """The kind of an undeclared entry, from its current value: bool, string or number."""
+    """The kind of an undeclared entry, from its current value: bool, string, list or number."""
     if isinstance(value, bool):
         return "bool"
     if isinstance(value, str):
         return "string"
+    if isinstance(value, (list, tuple)):
+        return "list"
     return "number"
+
+
+def _as_list(path, value):
+    """`value`, a (nested) list or tuple of bools, numbers and strings, as nested lists."""
+    result = []
+    for item in value:
+        if isinstance(item, (list, tuple)):
+            result.append(_as_list(path, item))
+        elif isinstance(item, (bool, int, float, str)):
+            result.append(item)
+        else:
+            raise TypeError(f"{path}: list entry {item!r} ({type(item).__name__}) is not a bool, number or string.")
+    return result
 
 
 def _convert(path, kind, new):
     """`new` as a value for the entry at `path` of the given kind: a C++ type (double, int, uint, bool, string)
-    for declared parameters, or "number" for other numeric entries (DiFfRG's own defaults do not say whether a
-    number is read as an integer)."""
+    for declared parameters, "list" for arrays, or "number" for other numeric entries (DiFfRG's own defaults do
+    not say whether a number is read as an integer)."""
     if isinstance(new, Unset):
         return new
     numeric = isinstance(new, (int, float)) and not isinstance(new, bool)
@@ -43,6 +58,9 @@ def _convert(path, kind, new):
     elif kind == "string":
         if isinstance(new, str):
             return new
+    elif kind == "list":
+        if isinstance(new, (list, tuple)):
+            return _as_list(path, new)
     elif kind == "double":
         if numeric:
             return float(new)
@@ -160,7 +178,7 @@ class ParameterTree(ParameterSection):
 
     Sections and entries are attributes: `params.physical.T = 0.1`, `params.timestepping.final_time = 5.`;
     paths work too: `params["/physical/T"]`. Setting an entry that does not exist is an error (use
-    `set(path, value, create=True)` to add one). Numbers, bools and strings do not mix, and declared model
+    `set(path, value, create=True)` to add one). Numbers, bools, strings and lists do not mix, and declared model
     parameters keep their C++ type (a uint takes no -1 or 0.5). Entries shown as `<unset ...>` must be set
     before a run.
 
@@ -233,6 +251,8 @@ def _toml_value(value):
         return repr(value)
     if isinstance(value, str):
         return json.dumps(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
     raise TypeError(f"Cannot write {value!r} to TOML.")
 
 

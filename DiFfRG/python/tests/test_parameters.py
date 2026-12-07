@@ -9,7 +9,12 @@ def tree():
     return ParameterTree(
         {
             "physical": {"Lambda": Unset(), "T": 0.0, "Nc": 3.0},
-            "discretization": {"fe_order": 3, "grid": {"x_grid": "0:0.1:1"}},
+            "discretization": {
+                "fe_order": 3,
+                "EoM_patch_direction": [],  # list-valued, as in DiFfRG's defaults
+                "EoM_patch_parity": [],
+                "grid": {"x_grid": "0:0.1:1"},
+            },
             "output": {"hdf5": True},
         }
     )
@@ -51,6 +56,20 @@ def test_undeclared_numbers_take_any_number():
         t.output.hdf5 = 1
 
 
+def test_lists():
+    t = tree()
+    t.discretization.EoM_patch_direction = (1, 0)
+    t["/discretization/EoM_patch_parity"] = [(1, -1), [0, 1]]
+    assert t.discretization.EoM_patch_direction == [1, 0]
+    assert t.discretization.EoM_patch_parity == [[1, -1], [0, 1]]
+    with pytest.raises(TypeError, match="takes a list"):
+        t.discretization.EoM_patch_direction = 1
+    with pytest.raises(TypeError, match="list entry"):
+        t.discretization.EoM_patch_direction = [None]
+    with pytest.raises(TypeError):
+        t.discretization.fe_order = [1]
+
+
 def test_unknown_entries():
     t = tree()
     with pytest.raises(KeyError, match="Did you mean 'T'"):
@@ -65,6 +84,8 @@ def test_missing_and_serialization():
     with pytest.raises(ValueError, match="Lambda"):
         t.to_json()
     t.physical.update(Lambda=0.6, T=0.2)
+    assert tomllib.loads(t.to_toml()) == t.to_dict()
+    t.discretization.EoM_patch_parity = [[1, -1], [0, 1]]
     assert tomllib.loads(t.to_toml()) == t.to_dict()
 
 

@@ -63,12 +63,13 @@ jobs:
           python-version: "3.12"
 
       # Only what the fast tests import; the tests that compile models need an installed DiFfRG and are
-      # marked slow.
+      # marked slow. Compat mode puts DiFfRG/python on sys.path, so that the package, not the C++ folder
+      # DiFfRG/, is imported when running from the repository root.
       - name: Install
         run: |
           set -euo pipefail
           python -m pip install numpy sympy h5py pandas pytest
-          python -m pip install --no-deps -e DiFfRG/python
+          python -m pip install --no-deps -e DiFfRG/python --config-settings editable_mode=compat
 
       - name: Test
         run: python -m pytest DiFfRG/python/tests -q

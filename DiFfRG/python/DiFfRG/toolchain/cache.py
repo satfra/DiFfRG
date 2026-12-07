@@ -74,13 +74,14 @@ def clear_builds(older_than_days=None):
     for folder in root.iterdir():
         if not folder.is_dir():
             continue
-        meta = folder / "metadata.json"
-        if older_than_days is not None and meta.is_file():
-            built_at = json.loads(meta.read_text()).get("built_at", 0)
-            if now - built_at < older_than_days * 86400:
-                continue
         # The lock file stays, so that a build waiting for it locks the same file.
         with BuildLock(folder):
+            # Read the age under the lock: a build in progress has no metadata yet.
+            meta = folder / "metadata.json"
+            if older_than_days is not None and meta.is_file():
+                built_at = json.loads(meta.read_text()).get("built_at", 0)
+                if now - built_at < older_than_days * 86400:
+                    continue
             for entry in folder.iterdir():
                 if entry.name != ".lock":
                     shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
