@@ -18,8 +18,9 @@ namespace
 {
   /**
    * A kernel on two box variables (x, c), the frequency q0, an external point p and the arguments (a, b, Z). The
-   * part Z(x) exp(-x^2) / (1 + q0^2 + a x^2) depends on x, q0, a and Z only; the rest also on c, p and b. `odd` adds
-   * a part odd in q0, `even` declares the kernel even instead.
+   * part Z(x) exp(-x^2) / (1 + q0^2 + a x^2) depends on x, q0, a and Z only; the rest also on c, p and b. Unless
+   * `even`, the rest has a part odd in q0. It decays in q0: a growing one cancels between +-q0 only up to a rounding
+   * residue far above the tolerance, which -ffast-math makes differ between the plain and hoisted forms.
    */
   template <bool even> struct PlainKernel {
     static constexpr bool matsubara_even = even;
@@ -36,7 +37,7 @@ namespace
       if constexpr (even)
         return loop * (1. + b * c * p);
       else
-        return loop * (1. + b * c * p) + 0.3 * c * q0 * a;
+        return loop * (1. + b * c * p) + 0.3 * c * q0 * a / (1. + q0 * q0);
     }
 
     template <typename A, typename B, typename Z>
