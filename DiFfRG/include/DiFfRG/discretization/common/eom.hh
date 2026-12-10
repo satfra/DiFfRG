@@ -233,15 +233,10 @@ namespace DiFfRG
         slopes.resize(n_components);
 
         std::vector<Iterator> patch{cell};
-        for (uint layer = 0; layer < 2 && patch.size() < 2 * (dim + 1); ++layer) {
-          const std::vector<Iterator> frontier = patch;
-          for (const auto &member : frontier) {
-            std::vector<Iterator> neighbors;
-            dealii::GridTools::get_active_neighbors<dealii::DoFHandler<dim>>(member, neighbors);
-            for (const auto &neighbor : neighbors)
-              if (std::find(patch.begin(), patch.end(), neighbor) == patch.end()) patch.push_back(neighbor);
-          }
-        }
+        std::vector<Iterator> neighbors;
+        dealii::GridTools::get_active_neighbors<dealii::DoFHandler<dim>>(cell, neighbors);
+        for (const auto &neighbor : neighbors)
+          if (std::find(patch.begin(), patch.end(), neighbor) == patch.end()) patch.push_back(neighbor);
 
         dealii::QMidpoint<dim> midpoint;
         dealii::FEValues<dim> fe_values(mapping, dof_handler.get_fe(), midpoint,
@@ -502,15 +497,10 @@ namespace DiFfRG
         std::vector<dealii::types::global_dof_index> target_dofs(finite_element->n_dofs_per_cell());
         for (const auto &cell : cells) {
           std::vector<Iterator> patch{cell};
-          for (uint layer = 0; layer < 2 && patch.size() < 2 * (dim + 1); ++layer) {
-            const auto frontier = patch;
-            for (const auto &member : frontier) {
-              std::vector<Iterator> neighbors;
-              dealii::GridTools::get_active_neighbors<dealii::DoFHandler<dim>>(member, neighbors);
-              for (const auto &neighbor : neighbors)
-                if (std::find(patch.begin(), patch.end(), neighbor) == patch.end()) patch.push_back(neighbor);
-            }
-          }
+          std::vector<Iterator> neighbors;
+          dealii::GridTools::get_active_neighbors<dealii::DoFHandler<dim>>(cell, neighbors);
+          for (const auto &neighbor : neighbors)
+            if (std::find(patch.begin(), patch.end(), neighbor) == patch.end()) patch.push_back(neighbor);
           const auto centre = centres[cell->active_cell_index()];
           const double scale = std::max(cell->diameter(), std::numeric_limits<double>::epsilon());
           Eigen::MatrixXd design(patch.size(), dim + 1);
@@ -826,6 +816,17 @@ namespace DiFfRG
         }
         if (!accepted) break;
       }
+      // Points already classified as lying on a physical boundary must be evaluated there.
+      // Otherwise roundoff-sized positive distances can collapse the finite-difference step and
+      // make the same boundary root appear rank-deficient or produce duplicate candidates.
+      for (uint d = 0; d < dim; ++d) {
+        const double distance_tolerance = eom_boundary_distance_tolerance(lower[d], upper[d]);
+        if (lo[d] == lower[d] && point[d] - lower[d] <= distance_tolerance)
+          point[d] = lower[d];
+        else if (hi[d] == upper[d] && upper[d] - point[d] <= distance_tolerance)
+          point[d] = upper[d];
+      }
+      value = field(point);
       if (!value.allFinite()) return std::nullopt;
       EoMCandidate<dim> candidate;
       candidate.point = point;
@@ -1122,6 +1123,8 @@ namespace DiFfRG
    * without mesh metadata use the triangulation bounds when this is nullptr.
    * @param data_kind Source discretization; assemblers set this automatically. Only FV data uses polynomial
    * refinement, which always fits cell averages. FE states retain their existing readout.
+   * @param reconstructed Optional FV assembler-owned continuous readout, built from model-filled stencils.
+   * The common search applies the EoM to this state without knowing how boundary values were obtained.
    */
   template <int dim, typename VectorType, typename EoMFUN, typename EoMPFUN>
   EoMResult<dim, typename VectorType::value_type>
@@ -1131,9 +1134,12 @@ namespace DiFfRG
                  const std::optional<dealii::Point<dim>> &initial_guess = std::nullopt,
                  internal::EoMStateCache<dim, typename VectorType::value_type> *cache = nullptr,
                  const internal::EoMSearchBox<dim> *physical_bounds = nullptr,
-                 const EoMDataKind data_kind = EoMDataKind::finite_element)
+                 const EoMDataKind data_kind = EoMDataKind::finite_element,
+                 const internal::ContinuousEoMState<dim, typename VectorType::value_type> *reconstructed = nullptr)
   {
     config.validate();
+    if (reconstructed && data_kind != EoMDataKind::finite_volume)
+      throw std::invalid_argument("An assembler-supplied EoM reconstruction requires finite-volume data.");
     const auto bounds = internal::eom_search_box(dof_handler, physical_bounds);
     using NumberType = typename VectorType::value_type;
     if (config.max_iter == 0) {
@@ -1210,6 +1216,11 @@ namespace DiFfRG
       EoM_cell = dealii::GridTools::find_active_cell_around_point(mapping, dof_handler, result.point).first;
       return result;
     };
+    if (reconstructed) {
+      auto result = locate(reconstructed->values, *reconstructed->dof_handler);
+      result.reconstruction_full_rank = reconstructed->full_rank;
+      return result;
+    }
     if (dof_handler.get_fe().conforms(dealii::FiniteElementData<dim>::H1)) return locate(sol, dof_handler);
     auto state = internal::reconstruct_eom_state(sol, dof_handler, mapping, cache);
     auto result = locate(state.values, *state.dof_handler);

@@ -30,6 +30,7 @@
 
 #include <DiFfRG/common/utils.hh>
 #include <DiFfRG/discretization/FV/backend/dealii.hh>
+#include <DiFfRG/discretization/FV/eom.hh>
 #include <DiFfRG/discretization/FV/reconstruction.hh>
 #include <DiFfRG/discretization/FV/reconstructor/advection/first_order_reconstructor.hh>
 #include <DiFfRG/discretization/FV/reconstructor/advection/tvd_reconstructor.hh>
@@ -704,6 +705,15 @@ namespace DiFfRG
         void fill_cell_stencil(const Iterator &cell, const VectorType &solution_global, CellStencilData &stencil) const
         {
           reconstruction().fill_cell_stencil(cell->active_cell_index(), solution_global, model, stencil);
+        }
+
+        /// Unlimited, continuous EoM readout using the same model boundary extension as the FV residual.
+        auto reconstruct_eom_state(const VectorType &solution) const
+        {
+          if (!eom_reconstruction || !eom_reconstruction->describes(dof_handler, mapping))
+            eom_reconstruction =
+                std::make_unique<FV::EoMReconstruction<dim, NumberType, n_components>>(dof_handler, mapping);
+          return eom_reconstruction->apply(solution, reconstruction(), model);
         }
 
         /// Refresh entity-owned values and face states with the requested numerical reconstruction.
@@ -1807,6 +1817,7 @@ namespace DiFfRG
         using Base::timings_residual;
 
         mutable Mesh mesh_;
+        mutable std::unique_ptr<FV::EoMReconstruction<dim, NumberType, n_components>> eom_reconstruction;
         DiFfRG::FV::DealIIBackend<Discretization> backend_;
         ReportPort report_port;
         const Triangulation<dim> &triangulation;

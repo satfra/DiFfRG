@@ -420,8 +420,18 @@ namespace DiFfRG
           }
           return EoMDataKind::finite_element;
         }();
-        auto result = get_EoM_result(cell, solution, dof_handler, mapping, EoM_fun, postprocess, EoM_config,
-                                     EoM_minimum_guess, &eom_cache, &physical_bounds, data_kind);
+        auto result = [&] {
+          if constexpr (data_kind == EoMDataKind::finite_volume) {
+            // Only FV assemblers provide model-filled stencils. FE and DG need no ghost-cell interface.
+            if (EoM_config.max_iter != 0) {
+              const auto state = derived().reconstruct_eom_state(solution);
+              return get_EoM_result(cell, solution, dof_handler, mapping, EoM_fun, postprocess, EoM_config,
+                                    EoM_minimum_guess, &eom_cache, &physical_bounds, data_kind, &state);
+            }
+          }
+          return get_EoM_result(cell, solution, dof_handler, mapping, EoM_fun, postprocess, EoM_config,
+                                EoM_minimum_guess, &eom_cache, &physical_bounds, data_kind);
+        }();
         EoM_minimum_guess = result.search_point;
         return result;
       }
