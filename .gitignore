@@ -291,3 +291,8 @@ TSWLatexianTemp*
 
 ## Julia Pkg manifests (generated)
 DiFfRG/julia/**/Manifest.toml
+
+## Written by code generation: FormTrace result caches, flow backups, FORM settings of this machine
+TraceCache/
+flows.prefix_bak_*/
+form.set

@@ -29,6 +29,14 @@ void YangMillsFlows::set_typical_E(const double E)
   DiFfRG::all_set_typical_E(ZAcbc, E);
   DiFfRG::all_set_typical_E(Zc, E);
 }
+void YangMillsFlows::set_light_E(const double E)
+{
+  DiFfRG::all_set_light_E(ZA, E);
+  DiFfRG::all_set_light_E(ZA3, E);
+  DiFfRG::all_set_light_E(ZA4, E);
+  DiFfRG::all_set_light_E(ZAcbc, E);
+  DiFfRG::all_set_light_E(Zc, E);
+}
 void YangMillsFlows::set_x_extent(const double x_extent)
 {
   DiFfRG::all_set_x_extent(ZA, x_extent);

@@ -86,8 +86,7 @@ AUMPTestCase["MakeKernel emits second-order complex AD get wrappers", {"make-ker
     AUMPCHECK[Quiet[generatesSecondOrderComplexAD[], OptionValue::nodef]];
 ];
 
-(* A float ComputeType must leave no double in the kernel (it would promote the arithmetic back),
-   while map()/get() keep double destinations for the caller's state vectors. *)
+(* a float ComputeType leaves no double in the kernel; map()/get() keep double destinations *)
 generatesFloatKernel[typeOption_] :=
     Module[{tmp, header, kernelHeader, kernelImpl},
         tmp = FileNameJoin[{AUMPTestTempDirectory[], "generated"}];

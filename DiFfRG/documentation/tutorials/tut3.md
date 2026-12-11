@@ -49,7 +49,7 @@ SetDirectory[GetDirectory[]];
 `Get["DiFfRG`"]` loads DiFfRG's Mathematica package, which in turn loads `FunKit` and `FormTracer`. If FunKit is not yet installed, DiFfRG offers to download and install it from [its GitHub repository](https://github.com/satfra/FunKit) (this requires an internet connection on first use). `GetDirectory[]` returns the directory of the current notebook, so all generated files end up next to it.
 
 ```{note}
-FormTracer reads its configuration from the `form.set` file next to the notebook; copy it along when you start a new application.
+FormTracer reads its configuration from the `form.set` file next to the notebook. FunKit writes one for the current machine when it is missing; since it holds that machine's memory sizes, it is not under version control.
 ```
 
 ## Defining the field space and truncation
@@ -266,6 +266,8 @@ V_kernel<_Regulator>::kernel(const double &l1, const auto &k, const auto &N, con
 The declaration names the return type where that cannot change a result: a kernel group's `MultiValue`, and the `"ComputeType"` for the `Integrator_p2` and `Integrator_fT_p2` integrators, which convert the kernel value to it anyway. Otherwise it stays `auto`; with `auto` parameters, as here, `kernel()` is a function template and its return type is deduced from the body.
 
 This is exactly the bosonic O(N) threshold structure: $N-1$ Goldstone (pion) contributions plus one radial (sigma) contribution, weighted by the regulator-derivative $\partial_t R_k$ and the finite-$T$ $\coth$ factors. The `KOKKOS_INLINE_FUNCTION` markers make the kernel usable on both CPU and GPU backends while leaving the final inlining decision to the compiler.
+
+A large body is written differently, because nvcc takes too long and needs too much memory to compile it: `MakeKernel` splits a body above 2 MB into groups of statements of about 600 kB, each a function that the compiler does not inline (a member template of a struct `_kg_kernel`, which `kernel.hh` declares in the class), and `kernel()` only calls them in order. The device compiler optimises each function on its own, which is faster and needs less memory: a 3.7 MB body compiles in 5.4 instead of 27 CPU minutes, with 6.3 instead of 10.1 GB. Values that later statements read are handed from group to group; the result is the same up to rounding (and bitwise without `-ffast-math` and FMA contraction). On the GPU a group does not reuse what other groups computed, so a grouped finite-temperature kernel runs 5-8% slower; Yang-Mills kernels, which spill heavily, can run faster. The option `"KernelBodyGroups"` of `MakeKernel` selects this: `Automatic` (the default) groups bodies above the threshold, `True` every body, `False` none; the threshold and the group size are options of `SplitKernelHeader`.
 
 `flows/V/V.hh` wraps the kernel in an integrator that owns both the plain-`double` and the `autodiff::real` instantiations of `Integrator_p2`:
 

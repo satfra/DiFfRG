@@ -39,6 +39,15 @@
   parameters as with AD) it stays `auto`. **Migration:** regenerate the flows, NumTracer flows with a NumTracer that
   writes the same layout. A script that replaces a flow's `kernel.hh` by a class with the bodies inside must split it
   with `SplitKernelHeader` (from the package of `MakeKernel`), or the build fails with `kernel()` defined twice.
+- **Added:** kernel body groups for kernels that otherwise take too long or too much memory to compile.
+  `MakeKernel` writes a large body as groups of about 600 kB of statements, non-inlined member function templates of
+  a struct that `kernel.hh` declares in the class, so that nvcc optimises several functions instead of one. The
+  default, `"KernelBodyGroups" -> Automatic`, groups bodies above 2 MB; `True` groups every body, `False` none. A
+  3.7 MB kernel then compiles in 5.4 instead of 27 CPU minutes, with 6.3 instead of 10.1 GB. A group does not reuse
+  what other groups computed: grouped finite-temperature kernels run 5-8% slower on V100/A100/A30/H100; Yang-Mills
+  kernels, whose spills become short-range, run between 15% faster and 2% slower. Below 2 MB grouping saves no
+  compile time. A body that fits one group stays one function. Threshold and group size are options of
+  `SplitKernelHeader`; NumTracer takes all three from `SetOptions[SplitKernelHeader, ...]`.
 - **Added:** `/discretization/batched/max_stacked_points` bounds the points of one stacked AD evaluation.
 - **Added:** hoisted finite-temperature kernels. A kernel that also provides `pre()`/`post()` and a `pre_reads`
   mask (`kernel_has_pre`, emitted by NumTracer with `"Hoist" -> True`) has the part of its integrand that depends
@@ -176,6 +185,10 @@
 - `operator[]` on the rank-2 and rank-3 interpolators is now explicitly row-major, matching the
   order `update()` takes its input in, independently of the mirror's Kokkos layout.
 - `other_memory_space_t` is removed from `common/kokkos.hh`; the interpolators were its only users.
+- IDA now enforces `/timestepping/implicit/minimal_dt` and `maximal_dt` as step-size bounds; deal.II's wrapper
+  never set them. A `minimal_dt` above the first steps IDA takes makes the run fail at t=0 with `IDA_ERR_FAIL`:
+  where m²(ρ) crosses zero near a grid node, IDA starts with steps around 1e-7. **Migration:** use a
+  `minimal_dt` of 1e-8 or smaller; the tutorials and examples now do.
 
 ### Added
 

@@ -2,8 +2,7 @@ Needs["AUMP`"];
 Needs["DiFfRG`CodeTools`MakeKernel`"];
 Needs["DiFfRG`CodeTools`Directory`"];
 
-(* MakeKernelGroup and the "SharedGrids" option: the generated files are checked as text here; that they
-   compile and agree with separate kernels is checked against the C++ library (tests/physics/integration). *)
+(* MakeKernelGroup and "SharedGrids", checked as text; compiled results are tested in tests/physics/integration *)
 
 containsAll[text_String, patterns_List] :=
     AllTrue[patterns, StringContainsQ[text, #] &];
@@ -14,9 +13,16 @@ $groupParameters = {
     <|"Name" -> "ZB", "Type" -> "SplineInterpolator1D<double, LinearCoordinates1D<double>>", "Const" -> True|>
 };
 
+(* MakeKernel writes its C++ with FunKit *)
+loadFunKitForTest[] := (
+    AUMPAssume[Length @ PacletFind["FunKit"] > 0, "FunKit is not installed"];
+    Block[{Print}, Get["FunKit`"]];
+);
+
 (* Generate into a fresh flow directory and return the files of flow `name` as name -> text. *)
 generateFlow[name_String, make_] :=
     Module[{tmp, dir},
+        loadFunKitForTest[];
         tmp = FileNameJoin[{AUMPTestTempDirectory[], "generated"}];
         CreateDirectory[tmp];
         SetFlowDirectory[tmp <> "/"];
@@ -114,7 +120,7 @@ AUMPTestCase["Without SharedGrids nothing is shared or checked", {"make-kernel",
 ];
 
 (* "Get" -> False: a map()-only flow, without get() and the translation unit it is compiled in *)
-AUMPTestCase["Get -> False emits no get()", {"make-kernel", "get"},
+AUMPTestCase["Get -> False emits no get()", {"make-kernel", "get", "funkit"},
     Module[{files},
         files = generateFlow["ng", MakeKernel[ZA[l1] / (l1^2 + k^2),
             "Name" -> "ng", "Integrator" -> "DiFfRG::Integrator_p2", "d" -> 4, "Device" -> "GPU",
@@ -128,7 +134,7 @@ AUMPTestCase["Get -> False emits no get()", {"make-kernel", "get"},
     ];
 ];
 
-AUMPTestCase["get() is emitted by default", {"make-kernel", "get"},
+AUMPTestCase["get() is emitted by default", {"make-kernel", "get", "funkit"},
     Module[{files},
         files = generateFlow["dg", MakeKernel[ZA[l1] / (l1^2 + k^2),
             "Name" -> "dg", "Integrator" -> "DiFfRG::Integrator_p2", "d" -> 4,
@@ -151,9 +157,7 @@ AUMPTestCase["Get must be a Boolean", {"make-kernel", "get", "abort"},
     AUMPCHECKAbort[groupOf["Get" -> "no"]];
 ];
 
-(* An interpolator parameter declared `const auto&` makes the kernel an abbreviated function template,
-   which nvcc 12.8 cannot compile (internal error in check_name_hiding_by_template_parameters). The
-   generator names the handle type instead; kernel_handle_t is by definition what the integrator passes. *)
+(* interpolator parameters are kernel_handle_t, not `const auto&` (nvcc 12.8 internal error) *)
 AUMPTestCase["interpolator parameters are named, not auto", {"make-kernel", "group", "interpolator", "funkit"},
     Module[{files = generateFlow["grp", groupOf[]&]},
         AUMPCHECK[containsAll[files["kernel.hh"], {
@@ -164,8 +168,7 @@ AUMPTestCase["interpolator parameters are named, not auto", {"make-kernel", "gro
     ];
 ];
 
-(* The named type must keep the precision dependence the `auto` was there for: a single-precision kernel
-   still receives the single-precision copy of a double interpolator. *)
+(* a single-precision kernel gets the single-precision interpolator copy *)
 AUMPTestCase["a float kernel names the single-precision handle", {"make-kernel", "group", "interpolator", "precision", "funkit"},
     Module[{files = generateFlow["grp", groupOf["ComputeType" -> "float"]&]},
         AUMPCHECK[StringContainsQ[files["kernel.hh"],
@@ -173,9 +176,7 @@ AUMPTestCase["a float kernel names the single-precision handle", {"make-kernel",
     ];
 ];
 
-(* kernel.hh holds the complete class but only declares kernel(); its body is in kernel_impl.hh, which only the
-   sources that evaluate the kernel include. constructor.cc, and everything that includes <Name>.hh, compiles
-   without it. *)
+(* kernel.hh only declares kernel(); the body is in kernel_impl.hh, included by the evaluating sources only *)
 AUMPTestCase["the kernel body is compiled only where the kernel is evaluated", {"make-kernel", "kernel-impl", "funkit"},
     Module[{files},
         files = generateFlow["ki", MakeKernel[ZA[l1] / (l1^2 + k^2), ZA[p],
@@ -199,8 +200,7 @@ AUMPTestCase["the kernel body is compiled only where the kernel is evaluated", {
     ];
 ];
 
-(* a preprocessor line of the "KernelBody", e.g. an #error that keeps an unfinished flow from building, stays
-   with the body *)
+(* a preprocessor line of the "KernelBody" (e.g. #error) stays with the body *)
 AUMPTestCase["a preprocessor line of the KernelBody goes to kernel_impl.hh", {"make-kernel", "kernel-impl", "funkit"},
     Module[{files},
         files = generateFlow["kb", MakeKernel[ZA[l1], "KernelBody" -> "#error unfinished",

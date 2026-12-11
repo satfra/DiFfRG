@@ -163,7 +163,7 @@ namespace
 
     Integrator copy = integrator;
     copy.set_T(1.);
-    // Not more nodes than before, so that they would fit into the original's storage.
+    // Not more nodes than before: node storage shared with the original would be overwritten in place, not replaced.
     REQUIRE(copy.get_matsubara_size() <= integrator.get_matsubara_size());
     integrator.get(result, a);
     CHECK(same_bits(result, ref));
