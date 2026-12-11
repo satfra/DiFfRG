@@ -111,8 +111,10 @@ namespace DiFfRG
     std::vector<std::string> active_cells;
     /// active_cells.size() * dofs_per_cell values, cell by cell.
     std::vector<double> values;
+    /// The states of further grids, for an assembler on several meshes (MultiMesh::Assembler).
+    std::vector<SnapshotSpatialState> parts;
 
-    bool empty() const { return active_cells.empty(); }
+    bool empty() const { return active_cells.empty() && parts.empty(); }
   };
 
   namespace internal
@@ -253,6 +255,9 @@ namespace DiFfRG
     void restore_spatial_state(const SnapshotSpatialState &state, Discretization &discretization, Assembler &assembler,
                                VectorType &spatial)
     {
+      if (!state.parts.empty())
+        throw std::runtime_error("Snapshot restore: the snapshot holds " + std::to_string(state.parts.size() + 1) +
+                                 " grids, but this flow has one.");
       if (restore_active_cells(discretization.get_triangulation(), state.n_coarse_cells, state.active_cells)) {
         discretization.reinit();
         assembler.reinit();

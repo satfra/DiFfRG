@@ -70,6 +70,7 @@
  * | extract | \f$e_b\f$ | all PDE assemblers |
  * | readouts_multiple, readouts | output at the EoM point(s) | all |
  * | face_indicator, cell_indicator | mesh refinement indicators | DG, LDG: faces, cells; CG, KT (1D): cells |
+ * | curvature_components | which components the curvature refinement indicator looks at | HAdaptivity |
  * | affine_constraints | constraints on individual dofs | all PDE assemblers |
  * | ldg_flux, ldg_source, ldg_evaluate_batch | the LDG levels, see below | LDG |
  * | `extractor_point` (optional) | extractor point from the whole solution, see EoM_postprocess | all PDE assemblers |
@@ -386,6 +387,19 @@ namespace DiFfRG
       template <size_t n_fe_functions> void wave_speed_blocks(std::array<int, n_fe_functions> &blocks) const
       {
         blocks.fill(0);
+      }
+
+      /**
+       * @brief HAdaptivity's `"curvature"` indicator: which FE components it looks at. Default: all.
+       *
+       * Leave out a component that is carried along without feeding back into the others, e.g. a linearised
+       * response, so that it does not refine the mesh of the solution it responds to.
+       *
+       * @param components one flag per FE function.
+       */
+      template <size_t n_fe_functions> void curvature_components(std::array<bool, n_fe_functions> &components) const
+      {
+        components.fill(true);
       }
 
       //@}

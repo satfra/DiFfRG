@@ -1,12 +1,16 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "DiFfRG"
 version = "1.1.0"
 authors = [
   { name = "Franz Richard Sattler", email = "sattler@thphys.uni-heidelberg.de" },
 ]
-description = "The python subpackage of DiFfRG, for processing datra created from DiFfRG simulations."
+description = "The python package of DiFfRG: define models in Python, compile and run them, and analyse the results."
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.11"
 classifiers = [
   "Programming Language :: Python :: 3",
   "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
@@ -24,11 +28,26 @@ dependencies = [
   "seaborn",
   "jupyter_bokeh",
   "vtk",
+  "sympy>=1.13",
 ]
+
+[project.optional-dependencies]
+test = ["pytest"]
 
 [project.urls]
 Homepage = "https://github.com/satfra/DiFfRG"
 Issues = "https://github.com/satfra/DiFfRG/issues"
 
 [tool.setuptools.packages.find]
-exclude = ["html"]
+exclude = ["html", "tests*", "examples*"]
+
+[tool.setuptools.package-data]
+"DiFfRG.codegen" = ["templates/*.in"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "slow: compiles models against the installed DiFfRG (about a minute each)",
+  "needs_diffrg: needs an installed DiFfRG and cmake",
+]
+addopts = "-m 'not slow'"

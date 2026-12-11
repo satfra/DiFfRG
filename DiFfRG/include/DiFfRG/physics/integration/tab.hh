@@ -84,6 +84,11 @@ namespace DiFfRG
        * @brief The grids the table was built for; empty until it is built.
        */
       std::string key;
+
+      TabTable() = default;
+      /// A copy starts empty: sharing the views, it would overwrite the original's table when it builds its own.
+      KOKKOS_FUNCTION TabTable(const TabTable &) {}
+      TabTable &operator=(const TabTable &) = delete;
     };
 
     /**

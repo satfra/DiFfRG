@@ -31,6 +31,23 @@
   integral at `dest.size()` points in one launch, each argument either shared or one value per point (a
   `PointSpan` or `std::vector`). Rank-local, unlike `map()`. `MakeKernel[..., "MapPoints" -> True]` emits the
   wrappers (`CT_map_points.cc`, `AD_map_points.cc`).
+- A generated flow keeps the body of `kernel()` in `kernel_impl.hh`, which only the sources that evaluate the kernel
+  include (`src/CT_*.cc`, `src/AD_*.cc`). `kernel.hh` still holds the complete kernel class, with `kernel()` declared,
+  so `<Name>.hh`, `src/constructor.cc` and everything that includes the flows no longer compile the integrand. The
+  declaration returns a group's `MultiValue`, or the `"ComputeType"` with the `Integrator_p2` and `Integrator_fT_p2`
+  integrators, which convert the kernel value to it anyway; otherwise (`IntegratorLat`, `Integrator_fT`, `auto`
+  parameters as with AD) it stays `auto`. **Migration:** regenerate the flows, NumTracer flows with a NumTracer that
+  writes the same layout. A script that replaces a flow's `kernel.hh` by a class with the bodies inside must split it
+  with `SplitKernelHeader` (from the package of `MakeKernel`), or the build fails with `kernel()` defined twice.
+- **Added:** kernel body groups for kernels that otherwise take too long or too much memory to compile.
+  `MakeKernel` writes a large body as groups of about 600 kB of statements, non-inlined member function templates of
+  a struct that `kernel.hh` declares in the class, so that nvcc optimises several functions instead of one. The
+  default, `"KernelBodyGroups" -> Automatic`, groups bodies above 2 MB; `True` groups every body, `False` none. A
+  3.7 MB kernel then compiles in 5.4 instead of 27 CPU minutes, with 6.3 instead of 10.1 GB. A group does not reuse
+  what other groups computed: grouped finite-temperature kernels run 5-8% slower on V100/A100/A30/H100; Yang-Mills
+  kernels, whose spills become short-range, run between 15% faster and 2% slower. Below 2 MB grouping saves no
+  compile time. A body that fits one group stays one function. Threshold and group size are options of
+  `SplitKernelHeader`; NumTracer takes all three from `SetOptions[SplitKernelHeader, ...]`.
 - **Added:** `/discretization/batched/max_stacked_points` bounds the points of one stacked AD evaluation.
 - **Added:** hoisted finite-temperature kernels. A kernel that also provides `pre()`/`post()` and a `pre_reads`
   mask (`kernel_has_pre`, emitted by NumTracer with `"Hoist" -> True`) has the part of its integrand that depends
@@ -54,6 +71,30 @@
   assemble or write out; before, such a model had to cache them in mutable state from `extract()`, which runs
   after the EoM search, so its EoM lagged one call behind. The EoM functions given to `readouts_multiple` may
   take them as well. `AbstractAssembler::needs_restart` takes the variables as a third argument.
+- **Added:** `/discretization/EoM_cache_per_time` (default `false`). When set, the assemblers locate the EoM and
+  the extractor point once per time passed to `set_time()` and reuse them for all further residuals and jacobians
+  at that time (e.g. the Newton iterations of one implicit step); the extractors are still read from each state.
+  A new time, `reinit()`, a restart requested by `needs_restart` and loading a model state search afresh.
+- The EoM search and the extractor sample are faster, with the same results. Point location and candidate ranking
+  use an R-tree of the cell boxes (1D: the cells in order) instead of deal.II's linear-time searches, at a cost
+  independent of the grading (a 1D KT residual with 16k cells: EoM search 1.1 s -> 2 ms); with the default model
+  EoM (u_0) the candidate search skips Q1 cells in which u_0 has no zero; the ranking integrals run in parallel and
+  share their pieces in 1D (equal up to roundoff); the averaged readout of a DG state of degree >= 1 and the cells,
+  centres and order of the extractor sample are kept with the mesh, and DG0/FV sample values are read from the
+  dofs. Extract of a 1D KT residual with an `extractor_point` on a strongly graded 16k-cell grid: 4.7 ms -> 1.3 ms
+  (CG Q1 8.1 -> 1.4 ms, DG Q1 12.3 -> 2.6 ms).
+- **Added:** FE functions on several grids (`discretization/multimesh/`, documentation page "Several grids").
+  `Split::Discretization`/`Split::Assembler` put the fields of one unchanged model on grids of their own, e.g. u on
+  a fine and h on a coarse mesh, each with its own scheme (CG, DG, KT); a field is read on another grid as its
+  cell-wise L2 projection onto that grid (a KT field: of its linear reconstruction), and the jacobian couples the
+  grids exactly. On a KT grid, the fields of other grids get a wave-speed block of their own.
+  `Composite::Assembler` couples models on unrelated grids through shared extractors (`owned_extractors`) and
+  variables. Both build on
+  `MultiMesh::Assembler`, which works with every timestepper and with snapshots (serial, fixed meshes); the grids
+  may differ in dimension. Supporting changes: `BatchOutput::requested_component(c)` tells a model which
+  components the assembler reads; `SnapshotSpatialState::parts` holds the states of further grids (optional
+  `grids` group in the snapshot file); `OutputFrame::fields<d>(name)` writes a field series on a mesh of another
+  dimension than the session's; the Python FE readers (`get_fem_from_hdf5`, ...) take a `series` argument.
 - **Added:** interpolator `update()` with unchanged spline data returns without rebuilding or copying, and every
   data change advances a process-wide epoch (`physics/interpolation/data_epoch.hh`).
 - **Added:** compile definition `DIFFRG_MATSUBARA_SIGN_LOOP` evaluates the +-frequency pair as a loop, halving the
@@ -144,6 +185,10 @@
 - `operator[]` on the rank-2 and rank-3 interpolators is now explicitly row-major, matching the
   order `update()` takes its input in, independently of the mirror's Kokkos layout.
 - `other_memory_space_t` is removed from `common/kokkos.hh`; the interpolators were its only users.
+- IDA now enforces `/timestepping/implicit/minimal_dt` and `maximal_dt` as step-size bounds; deal.II's wrapper
+  never set them. A `minimal_dt` above the first steps IDA takes makes the run fail at t=0 with `IDA_ERR_FAIL`:
+  where m²(ρ) crosses zero near a grid node, IDA starts with steps around 1e-7. **Migration:** use a
+  `minimal_dt` of 1e-8 or smaller; the tutorials and examples now do.
 
 ### Added
 
@@ -290,6 +335,15 @@
 
 ### Fixed
 
+- The blocking `get(NT &dest, ...)` of `QuadratureIntegrator`, `QuadratureIntegrator_fT` and `IntegratorLat` on
+  `GPU_exec` and `KokkosHost_exec` can be called from several threads on one instance (it locks; the cost is within
+  noise). Concurrent calls used to share one result buffer and the hoisted-kernel and point tables, giving wrong
+  results or heap corruption. Copies of an integrator no longer share these buffers, the `map()` caches or the
+  Matsubara nodes of `QuadratureIntegrator_fT`: an original and its copy used in turn at different arguments read
+  each other's tables, and `set_T()` on a copy changed the original. The asynchronous `get()` overloads and
+  `map()` must still not run concurrently on one instance.
+- `MakeKernel` and `MakeKernelGroup` abort on an option they do not know (`MakeKernel::UnknownOption`) instead of
+  generating without it.
 - Finite-T frequency sums no longer lose the thermal content of a light scale when the node budget runs out.
   Beyond `max_matsubara_size` the integrators replaced the Matsubara sum by the T = 0 integral, judged only by
   the heavy scale `typical_E`, so a summand with a scale below T next to one far above it (k << T << typical_E,

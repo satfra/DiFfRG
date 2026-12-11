@@ -22,8 +22,14 @@ namespace DiFfRG::Config
    * | `/discretization/EoM_patch_parity`                         | array  | []      | one row per state component, one entry per coordinate: -1 odd, +1 even about x_d=0, 0 unrestricted |
    * | `/discretization/EoM_armijo_coefficient`                   | double | 1e-4    | sufficient-decrease coefficient of the line search; in (0, 1) |
    * | `/discretization/EoM_max_backtracks`                       | uint   | 20      | maximum step halvings of the line search; > 0 |
+   * | `/discretization/EoM_cache_per_time`                       | bool   | false   | assemblers: locate the EoM and the extractor point once per time set by set_time(), and reuse them for every further residual and jacobian at that time |
    *
    * The constructors call validate(), which throws std::invalid_argument for values outside these ranges.
+   *
+   * With `EoM_cache_per_time`, the residuals and jacobians at one time (e.g. the Newton iterations of one implicit
+   * step) all see the EoM and extractor point of the first state assembled at that time; the extractors themselves
+   * are still read from each state. A new time, a mesh change (reinit), a restart and loading a model state search
+   * afresh. It is an approximation of the extractor coupling, off by default.
    */
   // clang-format on
   struct EoMConfig {
@@ -59,5 +65,7 @@ namespace DiFfRG::Config
     unsigned int patch_skip_layers = 1;
     /// Per state component and coordinate about x_d=0: -1 odd, +1 even, 0 unrestricted. Empty: no parity.
     std::vector<std::vector<int>> patch_parity;
+    /// Assemblers: one EoM and extractor point search per time; see the table.
+    bool cache_per_time = false;
   };
 } // namespace DiFfRG::Config

@@ -248,12 +248,53 @@ TEST_CASE("Snapshot files round-trip", "[snapshot]")
   REQUIRE(read.spatial.n_dofs == data.spatial.n_dofs);
   REQUIRE(read.spatial.active_cells == data.spatial.active_cells);
   REQUIRE(read.spatial.values == data.spatial.values);
+  REQUIRE(read.spatial.parts.empty());
   REQUIRE(read.variables == data.variables);
   REQUIRE(read.model.get<bool>("lock"));
   REQUIRE(read.model.get_vector("history") == std::vector<double>{4., 5.});
   REQUIRE(json::parse(read.config_json) == json::parse(data.config_json));
 
   REQUIRE_THROWS(read_snapshot(root.run_file("_does_not_exist", ".h5")));
+}
+
+TEST_CASE("Snapshot files round-trip the states of further grids", "[snapshot]")
+{
+  DiFfRG::Init();
+  const auto root = OutputPath::temporary(TemporaryRetention::remove_on_destruction, "snapshot_io", "snapshot_parts");
+  const auto path = root.run_file("_snapshot_000", ".h5");
+
+  const auto grid = [](const std::string &fe_name, const std::vector<double> &values) {
+    SnapshotSpatialState state;
+    state.fe_name = fe_name;
+    state.dofs_per_cell = 1;
+    state.n_coarse_cells = values.size();
+    state.n_dofs = values.size();
+    for (std::size_t c = 0; c < values.size(); ++c)
+      state.active_cells.push_back(std::to_string(c) + "_0:");
+    state.values = values;
+    return state;
+  };
+  SnapshotData data;
+  data.dim = 1;
+  data.spatial = grid("FE_DGQ<1>(0)", {1., 2., 3.});
+  data.spatial.parts = {grid("FE_DGQ<1>(0)^2", {4., 5.}), grid("FE_Q<1>(1)", {6.})};
+  data.spatial.parts[1].parts = {grid("FE_DGQ<1>(0)", {7.})};
+  data.config_json = "{}";
+  write_snapshot(path, data);
+
+  const auto read = read_snapshot(path);
+  const auto require_equal = [](const SnapshotSpatialState &a, const SnapshotSpatialState &b, const auto &self) -> void {
+    REQUIRE(a.fe_name == b.fe_name);
+    REQUIRE(a.dofs_per_cell == b.dofs_per_cell);
+    REQUIRE(a.n_coarse_cells == b.n_coarse_cells);
+    REQUIRE(a.n_dofs == b.n_dofs);
+    REQUIRE(a.active_cells == b.active_cells);
+    REQUIRE(a.values == b.values);
+    REQUIRE(a.parts.size() == b.parts.size());
+    for (std::size_t i = 0; i < a.parts.size(); ++i)
+      self(a.parts[i], b.parts[i], self);
+  };
+  require_equal(read.spatial, data.spatial, require_equal);
 }
 
 TEST_CASE("Cell-wise state restores into a fresh discretization", "[snapshot]")

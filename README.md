@@ -45,9 +45,13 @@ Then, it generates the C++ kernels and CMake files that a simulation links again
 
 ### Python package
 
-The Python package (`DiFfRG/python/`) reads simulation output (CSV, HDF5, VTK), provides plotting helpers, and runs parameter scans and phase diagrams. Install it from the DiFfRG install directory with
+The Python package (`DiFfRG/python/`) reads simulation output (CSV, HDF5, VTK), provides plotting helpers, and runs parameter scans and phase diagrams. It also contains an experimental front-end, `DiFfRG.model`, to define models in Python and compile and run them against the installed DiFfRG. It needs Python >= 3.11. Install it either from the DiFfRG install directory, which gives the version matching your DiFfRG install,
 ```bash
 pip install $HOME/.local/share/DiFfRG/python
+```
+or from git:
+```bash
+pip install "git+https://github.com/satfra/DiFfRG.git#subdirectory=DiFfRG/python"
 ```
 
 ## Installation

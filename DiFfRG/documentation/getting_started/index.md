@@ -6,10 +6,12 @@
 installation
 structure
 models
+python_models
 parameters
 timesteppers
 output
 snapshots
+multimesh
 mpi
 troubleshooting
 ```

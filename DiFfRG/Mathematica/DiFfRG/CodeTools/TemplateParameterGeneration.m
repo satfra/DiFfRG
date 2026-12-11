@@ -9,8 +9,7 @@ Begin["`Private`"]
 
 allowedDevices = {"TBB", "GPU", "Threads"};
 
-(* "Threads" runs on the Kokkos host backend: kokkos.hh defines TBB_exec, GPU_exec and
-   KokkosHost_exec; there is no Threads_exec type on the C++ side. *)
+(* "Threads" is the Kokkos host backend; there is no Threads_exec in C++ *)
 DeviceExecSpace[device_String] := "DiFfRG::" <> (device /. "Threads" -> "KokkosHost") <> "_exec";
 
 appendKeyDimension::missingKey = "The key `1` is missing in the template parameters.";

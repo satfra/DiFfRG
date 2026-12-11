@@ -120,7 +120,7 @@ data_out.write_frame(time, [&](auto &frame) {
 });
 ```
 
-This writes `<run>_auxiliary.pvd` and the HDF5 group `/auxiliary`. The names `FE`, `scalars`, `maps` and `coordinates` are reserved.
+This writes `<run>_auxiliary.pvd` and the HDF5 group `/auxiliary`. The names `FE`, `scalars`, `maps` and `coordinates` are reserved. Fields on a mesh of another dimension `d` than the session's go through `frame.template fields<d>("name")`.
 
 ### Diagnostics
 

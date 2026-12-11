@@ -270,6 +270,7 @@ namespace DiFfRG
     double stuck_t = t_start;
     uint failure_counter = 0;
     IDACallbackDiagnostics callback_diagnostics;
+    CallbackExceptionLog exception_log;
     IDACallbackTrace callback_trace(impl.ida_callback_trace, impl.ida_callback_trace_min_t,
                                     impl.ida_callback_trace_max_lines, impl.ida_callback_trace_successes,
                                     this->log.Lambda(), this->log);
@@ -419,6 +420,7 @@ namespace DiFfRG
             residual = &res;
           } catch (std::exception &e) {
             callback_diagnostics.residual_exceptions++;
+            if (exception_log.should_log(e.what())) this->log.warn("Residual failed at t = {:.10f}: {}", t, e.what());
             ++failure_counter;
             callback_trace.record("residual", t, failure_counter, time_stepper, callback_diagnostics, "exception", &y,
                                   &y_dot, &res, e.what());
@@ -627,6 +629,7 @@ namespace DiFfRG
     double stuck_t = t_start;
     uint failure_counter = 0;
     IDACallbackDiagnostics callback_diagnostics;
+    CallbackExceptionLog exception_log;
     IDACallbackTrace callback_trace(impl.ida_callback_trace, impl.ida_callback_trace_min_t,
                                     impl.ida_callback_trace_max_lines, impl.ida_callback_trace_successes,
                                     this->log.Lambda(), this->log);
@@ -771,6 +774,7 @@ namespace DiFfRG
             residual = &res;
           } catch (std::exception &e) {
             callback_diagnostics.residual_exceptions++;
+            if (exception_log.should_log(e.what())) this->log.warn("Residual failed at t = {:.10f}: {}", t, e.what());
             ++failure_counter;
             callback_trace.record("residual", t, failure_counter, time_stepper, callback_diagnostics, "exception", &y,
                                   &y_dot, &res, e.what());
@@ -998,6 +1002,7 @@ namespace DiFfRG
     double stuck_t = t_start;
     uint failure_counter = 0;
     IDACallbackDiagnostics callback_diagnostics;
+    CallbackExceptionLog exception_log;
     IDACallbackTrace callback_trace(impl.ida_callback_trace, impl.ida_callback_trace_min_t,
                                     impl.ida_callback_trace_max_lines, impl.ida_callback_trace_successes,
                                     this->log.Lambda(), this->log);
@@ -1069,6 +1074,7 @@ namespace DiFfRG
             res += y_dot;
           } catch (std::exception &e) {
             callback_diagnostics.residual_exceptions++;
+            if (exception_log.should_log(e.what())) this->log.warn("Residual failed at t = {:.10f}: {}", t, e.what());
             ++failure_counter;
             callback_trace.record("residual", t, failure_counter, time_stepper, callback_diagnostics, "exception", &y,
                                   &y_dot, &res, e.what());

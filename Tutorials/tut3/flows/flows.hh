@@ -7,13 +7,15 @@
 class ONFiniteTFlows
 {
 public:
-  ONFiniteTFlows(const DiFfRG::ConfigTree &json);
+  ONFiniteTFlows(const DiFfRG::ConfigTree &config);
 
   void set_k(const double k);
 
   void set_T(const double T);
 
   void set_typical_E(const double E);
+
+  void set_light_E(const double E);
 
   void set_x_extent(const double x_extent);
 

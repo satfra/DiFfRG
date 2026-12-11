@@ -207,6 +207,26 @@ namespace DiFfRG
     }
   };
 
+  /// Which messages of exceptions thrown by a residual callback go to the log (the diagnostics above only count them):
+  /// a message that differs from the last one logged, up to max_messages per run.
+  class CallbackExceptionLog
+  {
+  public:
+    static constexpr size_t max_messages = 20;
+
+    bool should_log(const char *message)
+    {
+      if (logged == max_messages || last == message) return false;
+      last = message;
+      ++logged;
+      return true;
+    }
+
+  private:
+    std::string last;
+    size_t logged = 0;
+  };
+
   /// Everything a timestepper attaches to a progress report.
   struct TimesteppingDiagnostics {
     std::optional<IDAProgressDiagnostics> ida;

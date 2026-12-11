@@ -43,6 +43,22 @@ namespace DiFfRG
       else
         return t * upper + (1 - t) * lower + cubic; // linear + cubic
     }
+
+    template <typename CT> KOKKOS_FORCEINLINE_FUNCTION CT inverse_power(const CT x, const int n)
+    {
+      const CT ix = CT(1) / x;
+      CT w = 1;
+      for (int i = 0; i < n; ++i)
+        w *= ix;
+      return w;
+    }
+
+    /// The upper tail a + b x^{-n} (SplineInterpolator1D::set_upper_tail); a and b are stored behind the grid values.
+    template <typename NT, typename CT, typename View>
+    KOKKOS_FORCEINLINE_FUNCTION NT spline_tail(const View &values, const size_t size, const int n, const CT x)
+    {
+      return values(size) + values(size + 1) * inverse_power(x, n);
+    }
   } // namespace internal
 
   /**
@@ -58,9 +74,11 @@ namespace DiFfRG
     static constexpr size_t dim = 1;
 
     SplineInterpolator1DHandle(const NT *device_values, const NT *device_coeffs, const NT *host_values,
-                               const NT *host_coeffs, const size_t size, const Coordinates &coordinates)
+                               const NT *host_coeffs, const int *device_tail_power, const int *host_tail_power,
+                               const size_t size, const Coordinates &coordinates, const ctype x_max)
         : device_values(device_values), device_coeffs(device_coeffs), host_values(host_values),
-          host_coeffs(host_coeffs), size(size), coordinates(coordinates)
+          host_coeffs(host_coeffs), device_tail_power(device_tail_power), host_tail_power(host_tail_power), size(size),
+          coordinates(coordinates), x_max(x_max)
     {
     }
 
@@ -73,15 +91,24 @@ namespace DiFfRG
       KOKKOS_IF_ON_HOST((return internal::spline_at<NT>(View{host_values}, View{host_coeffs}, size, raw_idx);))
     }
 
-    NT KOKKOS_FUNCTION operator()(const ctype x) const { return at(index(x)); }
+    NT KOKKOS_FUNCTION operator()(const ctype x) const
+    {
+      if (x > x_max) {
+        KOKKOS_IF_ON_DEVICE((return internal::spline_tail<NT>(View{device_values}, size, *device_tail_power, x);))
+        KOKKOS_IF_ON_HOST((return internal::spline_tail<NT>(View{host_values}, size, *host_tail_power, x);))
+      }
+      return at(index(x));
+    }
 
     KOKKOS_FORCEINLINE_FUNCTION const Coordinates &get_coordinates() const { return coordinates; }
 
   private:
     using View = internal::RawView1D<NT>;
     const NT *device_values, *device_coeffs, *host_values, *host_coeffs;
+    const int *device_tail_power, *host_tail_power;
     size_t size;
     Coordinates coordinates;
+    ctype x_max;
   };
 
   /**
@@ -91,8 +118,9 @@ namespace DiFfRG
    * integer \f$i\f$. It is therefore a cubic in \f$x\f$ only for linear coordinates; on e.g. logarithmic coordinates
    * it is a cubic in the logarithmic grid variable. The boundary conditions are set in update().
    *
-   * Outside the grid the boundary value is returned (constant extrapolation). The grid needs at least 2 points;
-   * periodic coordinate systems are not supported (use LinearInterpolator1D).
+   * Outside the grid the boundary value is returned (constant extrapolation), or above it a power-law tail, see
+   * set_upper_tail(). The grid needs at least 2 points; periodic coordinate systems are not supported (use
+   * LinearInterpolator1D).
    *
    * The data is zero after construction; set it with update(). Host and device copies are kept in sync. A
    * double-precision interpolator also keeps a single-precision copy (spline solved in double) for single-precision
@@ -123,6 +151,7 @@ namespace DiFfRG
     using Coordinates32 = typename Twin::coordinates_type;
     using ValueViewType32 = Kokkos::View<NT32 *, GPU_memory>;
     using HostValueViewType32 = typename ValueViewType32::host_mirror_type;
+    using PowerViewType = Kokkos::View<int, GPU_memory>;
 
   public:
     using ctype = typename Coordinates::ctype;
@@ -136,10 +165,12 @@ namespace DiFfRG
      */
     SplineInterpolator1D(const Coordinates &coordinates)
         : coordinates(coordinates), size(coordinates.size()),
-          device_values("SplineInterpolator1D_values", coordinates.size()),
+          device_values("SplineInterpolator1D_values", coordinates.size() + 2),
           device_coeffs("SplineInterpolator1D_coeffs", coordinates.size()),
           host_values(Kokkos::create_mirror_view(device_values)),
-          host_coeffs(Kokkos::create_mirror_view(device_coeffs))
+          host_coeffs(Kokkos::create_mirror_view(device_coeffs)), x_max(coordinates.forward(coordinates.size() - 1)),
+          device_tail_power("SplineInterpolator1D_tail_power"),
+          host_tail_power(Kokkos::create_mirror_view(device_tail_power))
     {
       if constexpr (Twin::exists) {
         // SequentialHostInit: Single holds device views, which must not be created or destroyed
@@ -148,7 +179,7 @@ namespace DiFfRG
             Kokkos::view_alloc("SplineInterpolator1D_single", Kokkos::SequentialHostInit));
         auto &s = single();
         s.coordinates.emplace(coordinates);
-        s.device_values = ValueViewType32("SplineInterpolator1D_values32", size);
+        s.device_values = ValueViewType32("SplineInterpolator1D_values32", size + 2);
         s.device_coeffs = ValueViewType32("SplineInterpolator1D_coeffs32", size);
         s.host_values = Kokkos::create_mirror_view(s.device_values);
         s.host_coeffs = Kokkos::create_mirror_view(s.device_coeffs);
@@ -190,8 +221,9 @@ namespace DiFfRG
       for (size_t i = 0; i < size; ++i)
         host_values(i) = in_data[i];
 
-      // Build the spline coefficients
+      // Build the spline coefficients and the upper tail
       build_y2(lower_y1, upper_y1);
+      build_tail();
 
       if constexpr (Twin::exists) {
         auto &s = single();
@@ -200,18 +232,26 @@ namespace DiFfRG
           s.host_coeffs(i) = static_cast<NT32>(host_coeffs(i));
         }
       }
+      copy_to_device();
+    }
 
-      if constexpr (has_separate_device) {
-        typename ValueViewType::execution_space exec;
-        Kokkos::deep_copy(exec, device_values, host_values);
-        Kokkos::deep_copy(exec, device_coeffs, host_coeffs);
-        if constexpr (Twin::exists) {
-          auto &s = single();
-          Kokkos::deep_copy(exec, s.device_values, s.host_values);
-          Kokkos::deep_copy(exec, s.device_coeffs, s.host_coeffs);
-        }
-        exec.fence();
-      }
+    /**
+     * @brief Continue the data above the last grid point \f$x_N\f$ by \f$a + b\,x^{-n}\f$ instead of the boundary value.
+     *
+     * \f$a\f$ and \f$b\f$ are matched to the last two grid points, at every update(). \f$n = 2\f$ continues a dressing
+     * with a mass term, e.g. \f$Z(p) = Z_0 + m^2/p^2\f$ of a two-point function \f$p^2 Z(p)\f$; \f$n = 0\f$ restores
+     * constant extrapolation (the default). Applies to operator() (also in kernel handles); at() keeps clamping its
+     * index, and below the grid the boundary value stays. Like update(), this changes copies and handles as well.
+     *
+     * @param n power of the tail, \f$n \geq 0\f$
+     */
+    void set_upper_tail(const int n)
+    {
+      if (n < 0) throw std::invalid_argument("SplineInterpolator1D::set_upper_tail: n must be >= 0");
+      host_tail_power() = n;
+      internal::bump_interpolator_data_epoch();
+      build_tail();
+      copy_to_device();
     }
 
     /**
@@ -223,12 +263,13 @@ namespace DiFfRG
     {
       if constexpr (Twin::exists && std::is_same_v<CT, float>) {
         const auto &s = single();
-        return SplineInterpolator1DHandle<NT32, Coordinates32>(s.device_values.data(), s.device_coeffs.data(),
-                                                               s.host_values.data(), s.host_coeffs.data(), size,
-                                                               *s.coordinates);
+        return SplineInterpolator1DHandle<NT32, Coordinates32>(
+            s.device_values.data(), s.device_coeffs.data(), s.host_values.data(), s.host_coeffs.data(),
+            device_tail_power.data(), host_tail_power.data(), size, *s.coordinates, static_cast<float>(x_max));
       } else
-        return SplineInterpolator1DHandle<NT, Coordinates>(device_values.data(), device_coeffs.data(),
-                                                           host_values.data(), host_coeffs.data(), size, coordinates);
+        return SplineInterpolator1DHandle<NT, Coordinates>(
+            device_values.data(), device_coeffs.data(), host_values.data(), host_coeffs.data(),
+            device_tail_power.data(), host_tail_power.data(), size, coordinates, x_max);
     }
 
     /**
@@ -262,7 +303,14 @@ namespace DiFfRG
      *
      * @param x physical coordinate
      */
-    NT KOKKOS_FUNCTION operator()(const typename Coordinates::ctype x) const { return at(index(x)); }
+    NT KOKKOS_FUNCTION operator()(const typename Coordinates::ctype x) const
+    {
+      if (x > x_max) {
+        KOKKOS_IF_ON_DEVICE((return internal::spline_tail<NT>(device_values, size, device_tail_power(), x);))
+        KOKKOS_IF_ON_HOST((return internal::spline_tail<NT>(host_values, size, host_tail_power(), x);))
+      }
+      return at(index(x));
+    }
 
     /**
      * @brief Get the coordinate system of the data.
@@ -285,6 +333,13 @@ namespace DiFfRG
     HostValueViewType host_values;
     HostCoeffViewType host_coeffs;
 
+    // The upper tail a + b x^{-n} above the last grid point x_max (set_upper_tail): a and b sit behind the grid values,
+    // at indices size and size + 1, and n in tail_power, so that copies sharing the data see them change. n = 0 is
+    // the constant extrapolation, a = f(x_max) and b = 0.
+    ctype x_max;
+    PowerViewType device_tail_power;
+    typename PowerViewType::host_mirror_type host_tail_power;
+
     // What the last update() was given, so that an identical update can be skipped.
     bool has_data = false;
     device::array<ctype, 2> last_y1{};
@@ -297,6 +352,42 @@ namespace DiFfRG
       HostValueViewType32 host_values, host_coeffs;
     };
     Kokkos::View<Single, Kokkos::HostSpace> single;
+
+    // Mirror the tail coefficients into the single-precision copy, then everything to the device.
+    void copy_to_device()
+    {
+      if constexpr (Twin::exists) {
+        auto &s = single();
+        for (size_t i = size; i < size + 2; ++i)
+          s.host_values(i) = static_cast<NT32>(host_values(i));
+      }
+
+      if constexpr (has_separate_device) {
+        typename ValueViewType::execution_space exec;
+        Kokkos::deep_copy(exec, device_values, host_values);
+        Kokkos::deep_copy(exec, device_coeffs, host_coeffs);
+        Kokkos::deep_copy(exec, device_tail_power, host_tail_power);
+        if constexpr (Twin::exists) {
+          auto &s = single();
+          Kokkos::deep_copy(exec, s.device_values, s.host_values);
+          Kokkos::deep_copy(exec, s.device_coeffs, s.host_coeffs);
+        }
+        exec.fence();
+      }
+    }
+
+    void build_tail()
+    {
+      const int n = host_tail_power();
+      if (n == 0) {
+        host_values(size) = host_values(size - 1);
+        host_values(size + 1) = NT(0);
+        return;
+      }
+      const auto w = [&](const size_t i) { return internal::inverse_power(ctype(coordinates.forward(i)), n); };
+      host_values(size + 1) = (host_values(size - 1) - host_values(size - 2)) / (w(size - 1) - w(size - 2));
+      host_values(size) = host_values(size - 1) - host_values(size + 1) * w(size - 1);
+    }
 
     void build_y2(const ctype lower_y1, const ctype upper_y1)
     {

@@ -96,9 +96,7 @@ AUMPTestCase["GetStandardKernelDefinitions returns compiler-inlineable definitio
     ];
 ];
 
-(* KernelTraits — the trait emitter. Asserted rather than trusted: every trait detector on the
-   C++ side is `requires { requires K::trait; }`, which reads FALSE for a trait it cannot see, so
-   a name that never fired is silently a disabled trait and a wrong right-hand side. *)
+(* KernelTraits: the C++ detectors read false for a missing trait, so check the emitted members *)
 AUMPTestCase["KernelTraits emits a bare name as a true trait", {"make-kernel", "kernel-traits"},
     AUMPAssume[Length @ PacletFind["FunKit"] > 0, "FunKit is not installed"];
     Needs["DiFfRG`CodeTools`MakeKernel`"];
@@ -142,4 +140,195 @@ AUMPTestCase["KernelTraits aborts on a non-Boolean value", {"make-kernel", "kern
     AUMPAssume[Length @ PacletFind["FunKit"] > 0, "FunKit is not installed"];
     Needs["DiFfRG`CodeTools`MakeKernel`"];
     AUMPCHECKAbort[DiFfRG`CodeTools`MakeKernel`Private`kernelTraitMembers[{"matsubara_split" -> "yes"}]];
+];
+
+(* SplitKernelHeader: what leaves the class, what stays, conditionals and namespaces around the definitions *)
+$splitTestHeader = "#pragma once
+
+#include \"x.hh\"
+
+namespace DiFfRG
+{
+  template <typename _Regulator> class t_kernel
+  {
+  public:
+    using Regulator = _Regulator;
+    static constexpr bool has_split = true;
+
+#if A == 1
+    // clang-format off
+    static KOKKOS_INLINE_FUNCTION double kernel(const double &x, const double &k)
+    // clang-format on
+    {
+      return RB(k, x) * x;
+    }
+#else
+    static KOKKOS_INLINE_FUNCTION double kernel(const double &x, const double &k)
+    {
+      return x;
+    }
+#endif
+
+    template <typename T> static KOKKOS_FUNCTION auto helper(const T &x) { return x * 2; }
+
+    static inline int defaulted(int a = 1) { return a; }
+
+    static KOKKOS_INLINE_FUNCTION auto constant(const double &k) { return k; }
+
+  private:
+    static KOKKOS_INLINE_FUNCTION auto RB(const auto &k2, const auto &p2) { return Regulator::RB(k2, p2); }
+  };
+} // namespace DiFfRG
+using DiFfRG::t_kernel;
+";
+
+AUMPTestCase["SplitKernelHeader declares the public static functions and defines them out of the class", {"make-kernel", "kernel-impl"},
+    AUMPAssume[Length @ PacletFind["FunKit"] > 0, "FunKit is not installed"];
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    Module[{header, impl},
+        {header, impl} = SplitKernelHeader[$splitTestHeader];
+        AUMPCHECKStringContainsAll[header, {
+            "    // clang-format off\n    static KOKKOS_INLINE_FUNCTION double kernel(const double &x, const double &k);\n    // clang-format on\n#else\n",
+            "#else\n    static KOKKOS_INLINE_FUNCTION double kernel(const double &x, const double &k);\n#endif",
+            "    template <typename T>\n    static inline KOKKOS_FUNCTION auto helper(const T &x);",
+            (* a default argument, constant(), data members and the private helpers stay *)
+            "static constexpr bool has_split = true;",
+            "    static inline int defaulted(int a = 1) { return a; }",
+            "    static KOKKOS_INLINE_FUNCTION auto constant(const double &k) { return k; }",
+            "  private:\n    static KOKKOS_INLINE_FUNCTION auto RB(const auto &k2, const auto &p2) { return Regulator::RB(k2, p2); }"}];
+        AUMPCHECK[StringFreeQ[header, "return RB(k, x) * x;"]];
+        AUMPCHECK[StringStartsQ[impl, "#pragma once\n\n#include \"kernel.hh\"\n\nnamespace DiFfRG\n{\n#if A == 1\n"]];
+        AUMPCHECKStringContainsAll[impl, {
+            "template <typename _Regulator>\nKOKKOS_INLINE_FUNCTION double t_kernel<_Regulator>::kernel(const double &x, const double &k)\n{\n  return RB(k, x) * x;\n}\n\n#else\n\n",
+            "{\n  return x;\n}\n\n#endif\n\n",
+            "template <typename _Regulator>\ntemplate <typename T>\ninline KOKKOS_FUNCTION auto t_kernel<_Regulator>::helper(const T &x)\n{ return x * 2; }\n}\n"}];
+        AUMPCHECK[StringFreeQ[impl, "defaulted" | "constant" | "Regulator::RB"]];
+    ];
+];
+
+AUMPTestCase["SplitKernelHeader leaves a header without a kernel class whole", {"make-kernel", "kernel-impl"},
+    AUMPAssume[Length @ PacletFind["FunKit"] > 0, "FunKit is not installed"];
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    AUMPCHECKMessage[SplitKernelHeader["#error not a kernel\n"], SplitKernelHeader::fallback];
+    AUMPCHECKEqual[Quiet[SplitKernelHeader["#error not a kernel\n"]], {"#error not a kernel\n", "#pragma once\n\n#include \"kernel.hh\"\n"}];
+    (* a class whose functions all stay *)
+    AUMPCHECKEqual[
+        SplitKernelHeader["template <typename R> class c_kernel\n{\npublic:\n  static auto constant() { return 0.; }\n};\n"],
+        {"template <typename R> class c_kernel\n{\npublic:\n  static auto constant() { return 0.; }\n};\n", "#pragma once\n\n#include \"kernel.hh\"\n"}];
+];
+
+(* body groups: a constexpr, an array without initialiser, a type alias, an accumulator, a block *)
+$groupTestHeader = "#pragma once
+
+namespace DiFfRG
+{
+  template <typename _Regulator> class g_kernel
+  {
+  public:
+    using Regulator = _Regulator;
+
+    static KOKKOS_INLINE_FUNCTION double kernel(const double &x, const double &k)
+    {
+      using namespace DiFfRG;
+      constexpr int n = 3;
+      double buf[n];
+      fill(buf, x);
+      const auto a = RB(k, x) * buf[0];
+      const auto b = a * x;
+      using _T = decltype(a + b);
+      _T _acc{};
+      { // block
+        const auto c = a * b;
+        _acc += c;
+      }
+      _acc += b * k;
+      return _acc + a;
+    }
+
+    static KOKKOS_INLINE_FUNCTION auto constant(const double &k) { return k; }
+
+  private:
+    static KOKKOS_INLINE_FUNCTION auto RB(const auto &k2, const auto &p2) { return Regulator::RB(k2, p2); }
+  };
+} // namespace DiFfRG
+";
+
+AUMPTestCase["SplitKernelHeader groups by default only bodies above the threshold", {"make-kernel", "kernel-impl", "kernel-groups"},
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    Module[{plain = SplitKernelHeader[$groupTestHeader, "KernelBodyGroups" -> False]},
+        AUMPCHECKEqual[OptionValue[SplitKernelHeader, {"KernelBodyGroups", "KernelBodyGroupThreshold"}], {Automatic, 2000000}];
+        AUMPCHECKEqual[SplitKernelHeader[$groupTestHeader], plain];
+        AUMPCHECK[StringFreeQ[StringJoin[plain], "_kg" | "noinline"]];
+        (* the threshold is the size of the body, and only Automatic reads it *)
+        AUMPCHECK[StringContainsQ[Last @ SplitKernelHeader[$groupTestHeader, "KernelBodyGroupThreshold" -> 100, "KernelBodyGroupSize" -> 100],
+            "struct g_kernel<_Regulator>::_kg_kernel"]];
+        AUMPCHECKEqual[SplitKernelHeader[$groupTestHeader, "KernelBodyGroups" -> False, "KernelBodyGroupThreshold" -> 100, "KernelBodyGroupSize" -> 100], plain];
+    ];
+];
+
+AUMPTestCase["SplitKernelHeader groups a body into non-inlined member function templates", {"make-kernel", "kernel-impl", "kernel-groups"},
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    Module[{header, impl},
+        (* one statement per group *)
+        {header, impl} = SplitKernelHeader[$groupTestHeader, "KernelBodyGroups" -> True, "KernelBodyGroupSize" -> 1];
+        AUMPCHECK[StringContainsQ[header, "    struct _kg_kernel;\n    static KOKKOS_INLINE_FUNCTION double kernel(const double &x, const double &k);"]];
+        AUMPCHECKStringContainsAll[impl, {
+            "template <typename _Regulator>\nstruct g_kernel<_Regulator>::_kg_kernel\n{\n  template <typename _kgA0, typename _kgA1>\n  static __attribute__((noinline)) KOKKOS_FUNCTION auto _kg1(_kgA0 &x, _kgA1 &buf)\n  {",
+            (* the parameters and the array, which two groups use, are arguments by reference *)
+            "{\n  using namespace DiFfRG;\n  constexpr int n = 3;\n  double buf[n];\n  _kg_kernel::_kg1(x, buf);\n  auto _kgr2 = _kg_kernel::_kg2(x, k, buf);",
+            (* a value a later group reads is returned in a struct, which that group takes by const reference *)
+            "struct _kgres\n    {\n      decltype(a) _kgv0;\n    };\n    return _kgres{a};",
+            "  template <typename _kgR2, typename _kgA0>\n  static __attribute__((noinline)) KOKKOS_FUNCTION auto _kg3(_kgA0 &x, const _kgR2 &_kgr2)\n  {\n    using namespace DiFfRG;\n    auto &a = _kgr2._kgv0;",
+            "auto _kgr3 = _kg_kernel::_kg3(x, _kgr2);",
+            (* so is a type *)
+            "using _kgt0 = _T;",
+            "auto _kg5(const _kgR4 &_kgr4)\n  {\n    using namespace DiFfRG;\n    using _T = typename _kgR4::_kgt0;",
+            (* the accumulator: a copy in every group that updates it, returned to the next *)
+            "auto _kg6(_kgA0 _acc, const _kgR2 &_kgr2, const _kgR3 &_kgr3)\n",
+            "      _acc += c;\n    }\n    struct _kgres\n    {\n      decltype(_acc) _kgv0;\n    };\n    return _kgres{_acc};",
+            "  auto _kgr5 = _kg_kernel::_kg5(_kgr4);\n  auto _kgr6 = _kg_kernel::_kg6(_kgr5._kgv0, _kgr2, _kgr3);\n  auto _kgr7 = _kg_kernel::_kg7(k, _kgr6._kgv0, _kgr3);\n  return _kg_kernel::_kg8(_kgr7._kgv0, _kgr2);\n}"}];
+        (* the constexpr only where it is read, in kernel() for the array; the using-directive in every group *)
+        AUMPCHECKEqual[StringCount[impl, "constexpr int n = 3;"], 1];
+        AUMPCHECKEqual[StringCount[impl, "using namespace DiFfRG;"], 9];
+        AUMPCHECKEqual[StringCount[impl, "__attribute__((noinline))"], 8];
+        (* a body that fits one group, here at the default size, stays one function *)
+        AUMPCHECKEqual[SplitKernelHeader[$groupTestHeader, "KernelBodyGroups" -> True], SplitKernelHeader[$groupTestHeader, "KernelBodyGroups" -> False]];
+        (* an array that only one group uses is declared in that group *)
+        impl = Last @ SplitKernelHeader[$groupTestHeader, "KernelBodyGroups" -> True, "KernelBodyGroupSize" -> 100];
+        AUMPCHECKEqual[StringCount[impl, "__attribute__((noinline))"], 3];
+        AUMPCHECKStringContainsAll[impl, {
+            "auto _kg1(_kgA0 &x, _kgA1 &k)\n  {\n    using namespace DiFfRG;\n    constexpr int n = 3;\n    double buf[n];\n    fill(buf, x);",
+            "{\n  using namespace DiFfRG;\n  auto _kgr1 = _kg_kernel::_kg1(x, k);"}];
+    ];
+];
+
+AUMPTestCase["SplitKernelHeader leaves a body it cannot group in one function", {"make-kernel", "kernel-impl", "kernel-groups"},
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    Module[{early = StringReplace[$groupTestHeader, "      _acc += b * k;\n" -> "      if (b > 0.) return a;\n"]},
+        AUMPCHECKMessage[SplitKernelHeader[early, "KernelBodyGroups" -> True], SplitKernelHeader::nogroups];
+        AUMPCHECKEqual[Quiet[SplitKernelHeader[early, "KernelBodyGroups" -> True], SplitKernelHeader::nogroups], SplitKernelHeader[early, "KernelBodyGroups" -> False]];
+        (* a reference to a local that a later group reads *)
+        AUMPCHECKMessage[SplitKernelHeader[StringReplace[$groupTestHeader, "const auto b = a * x;" -> "const auto &b = a;"], "KernelBodyGroups" -> True, "KernelBodyGroupSize" -> 1],
+            SplitKernelHeader::nogroups];
+        (* a parameter it cannot name: unnamed, or an array *)
+        Do[
+            AUMPCHECKMessage[SplitKernelHeader[StringReplace[$groupTestHeader, "kernel(const double &x, const double &k)" -> "kernel(const double &x, const double &k, " <> extra <> ")"],
+                "KernelBodyGroups" -> True, "KernelBodyGroupSize" -> 1], SplitKernelHeader::nogroups],
+            {extra, {"double", "const double", "const double w[2]"}}];
+    ];
+];
+
+AUMPTestCase["SplitKernelHeader aborts on an invalid grouping option", {"make-kernel", "kernel-groups", "abort"},
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    AUMPCHECKAbort[SplitKernelHeader[$groupTestHeader, "KernelBodyGroups" -> "yes"]];
+    AUMPCHECKAbort[SplitKernelHeader[$groupTestHeader, "KernelBodyGroupSize" -> 6.*^5]];
+    AUMPCHECKAbort[SplitKernelHeader[$groupTestHeader, "KernelBodyGroupThreshold" -> -1]];
+    AUMPCHECKMessage[CheckAbort[SplitKernelHeader[$groupTestHeader, "KernelBodyGroupSize" -> 0], Null], SplitKernelHeader::badopt];
+];
+
+AUMPTestCase["MakeKernel knows KernelBodyGroups", {"make-kernel", "kernel-groups"},
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    AUMPCHECK[MemberQ[Keys[Options[MakeKernel]], "KernelBodyGroups"]];
+    AUMPCHECKEqual[OptionValue[MakeKernel, "KernelBodyGroups"], Automatic];
+    AUMPCHECKEqual[DiFfRG`CodeTools`MakeKernel`Private`checkKnownOptions[{"KernelBodyGroups" -> True}], Null];
 ];

@@ -72,7 +72,7 @@
 
 [timestepping.implicit]
   dt         = 1e-4
-  minimal_dt = 1e-6
+  minimal_dt = 1e-8
   maximal_dt = 1e-1
   abs_tol    = 1e-14
   rel_tol    = 1e-8

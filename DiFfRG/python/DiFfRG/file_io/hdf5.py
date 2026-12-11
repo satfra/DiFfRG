@@ -2,39 +2,51 @@ import os
 
 import h5py
 
+def _group_to_dict(group):
+    """The attributes of an hdf5 group and, recursively, of its subgroups, as a nested dictionary."""
+    result = {}
+    for key, value in group.attrs.items():
+        if isinstance(value, bytes):
+            value = value.decode()
+        elif hasattr(value, "item") and getattr(value, "shape", None) == ():
+            value = value.item()
+        result[key] = value
+    for key, sub in group.items():
+        if isinstance(sub, h5py.Group):
+            result[key] = _group_to_dict(sub)
+    return result
+
+
 def get_config_from_hdf5(file):
     """Reads the config from an hdf5 file and returns it as a nested dictionary.
 
     Args:
         file (str): The path to the hdf5 file."""
-    
+
     # the config is stored at /config/ - groups are nested dictionaries with attributes.
     with h5py.File(file, "r") as f:
-        config = {}
-        # iterate over the groups in /config/
-        for group in f["config"]:
-            config[group] = {}
-            for key, value in f["config"][group].attrs.items():
-                config[group][key] = value
-    return config
+        return _group_to_dict(f["config"])
 
-def get_fem_from_hdf5(file):
+
+def get_fem_from_hdf5(file, series="FE"):
     """Reads the fem data from an hdf5 file and returns it as a nested dictionary.
 
     Args:
-        file (str): The path to the hdf5 file."""
+        file (str): The path to the hdf5 file.
+        series (str): The field series: "FE" (the main one), or the name of an additional one, e.g. the label of a
+            grid of a multi-mesh run."""
     
-    # the fem data is stored at /FE/ - groups are nested dictionaries with attributes.
+    # the fem data is stored at /<series>/ - groups are nested dictionaries with attributes.
     with h5py.File(file, "r") as f:
         fem = []
-        # the groups in /FE/ are named 000000, 000001, etc. - we need to sort them by name to get the correct order.
-        for i, group in enumerate(sorted(f["FE"], key=lambda x: int(x))):
+        # the groups are named 000000, 000001, etc. - we need to sort them by name to get the correct order.
+        for i, group in enumerate(sorted(f[series], key=lambda x: int(x))):
             fem.append({})
-            for key, value in f["FE"][group].attrs.items():
+            for key, value in f[series][group].attrs.items():
                 fem[-1][key] = value
             # Get all datasets in the group. We need to deduce their shapes (they may be 1D, 2D or 3D)
-            for dataset in f["FE"][group]:
-                fem[-1][dataset] = f["FE"][group][dataset][()]
+            for dataset in f[series][group]:
+                fem[-1][dataset] = f[series][group][dataset][()]
         
     return fem
 
@@ -52,30 +64,32 @@ def get_scalars_from_hdf5(file):
     return scalars
 
 
-def get_fem_frames_from_hdf5(file):
+def get_fem_frames_from_hdf5(file, series="FE"):
     """Reads the names of the fem frames in an hdf5 file, in time order.
 
     Args:
         file (str): The path to the hdf5 file.
+        series (str): The field series, see `get_fem_from_hdf5`.
 
     Returns:
-        list: The names of the groups below /FE/, sorted by their number.
+        list: The names of the groups below /<series>/, sorted by their number.
     """
     with h5py.File(file, "r") as f:
-        return sorted(f["FE"], key=lambda x: int(x)) if "FE" in f else []
+        return sorted(f[series], key=lambda x: int(x)) if series in f else []
 
-def get_fem_frame_from_hdf5(file, frame):
+def get_fem_frame_from_hdf5(file, frame, series="FE"):
     """Reads a single fem frame from an hdf5 file.
 
     Args:
         file (str): The path to the hdf5 file.
         frame (str): The name of the frame, as returned by `get_fem_frames_from_hdf5`.
+        series (str): The field series, see `get_fem_from_hdf5`.
 
     Returns:
         dict: The attributes and datasets of that frame.
     """
     with h5py.File(file, "r") as f:
-        group = f["FE"][frame]
+        group = f[series][frame]
         data = dict(group.attrs)
         # Get all datasets in the group. We need to deduce their shapes (they may be 1D, 2D or 3D)
         for dataset in group:
@@ -96,7 +110,7 @@ def read_meta(file):
         tuple: The config, the scalars and the names of the fem frames.
     """
     with h5py.File(file, "r") as f:
-        config = {group: dict(f["config"][group].attrs) for group in f["config"]}
+        config = _group_to_dict(f["config"])
         scalars = {key: value[()] for key, value in f["scalars"].items()}
         frames = sorted(f["FE"], key=lambda x: int(x)) if "FE" in f else []
     return config, scalars, frames

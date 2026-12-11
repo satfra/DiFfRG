@@ -169,15 +169,15 @@ namespace DiFfRG
 
         /**
          * @brief The KT flux data of a face from the flux and its value jacobian dF/du on both traces: the fluxes
-         * themselves, and one wave speed per block of wave_speed_blocks.
+         * themselves, and one wave speed per block of @p blocks (see AbstractModel::wave_speed_blocks).
          */
-        template <typename WaveSpeedStrategy, typename Model, typename NumberType, int dim, size_t n_components>
+        template <typename WaveSpeedStrategy, typename NumberType, int dim, size_t n_components>
         KTFluxData<dim, NumberType, n_components>
         kt_flux_from_traces(const std::array<dealii::Tensor<1, dim, NumberType>, n_components> &F_plus,
                             const std::array<dealii::Tensor<1, dim, NumberType>, n_components> &F_minus,
                             const std::array<JacobianMatrix<NumberType, n_components>, dim> &J_plus,
                             const std::array<JacobianMatrix<NumberType, n_components>, dim> &J_minus,
-                            const Model &model)
+                            const std::array<int, n_components> &blocks)
         {
           KTFluxData<dim, NumberType, n_components> result{};
           result.F_plus = F_plus;
@@ -187,9 +187,6 @@ namespace DiFfRG
           // no_wave_speed gets none; with its (required) zero flux, its numerical flux vanishes and the
           // reconstruction never reaches its row. See AbstractModel::wave_speed_blocks for why a shared
           // speed is wrong for a system that mixes a conservation law with constraints.
-          std::array<int, n_components> blocks;
-          model.wave_speed_blocks(blocks);
-
           const auto a = per_block<n_components, std::array<NumberType, dim>>(blocks, [&](const int block) {
             return WaveSpeedStrategy::template compute_speeds<NumberType, dim, n_components>(
                 restrict_jacobian_to_block<NumberType, dim, n_components>(J_plus, blocks, block),
@@ -246,23 +243,21 @@ namespace DiFfRG
 
         /**
          * @brief d(numerical flux)/d(trace values and trace gradients) of a face from the flux derivatives on both
-         * traces (FluxDerivativeData: J, H, grad_J, mixed_H; F is not read). @p normal as in compute_numerical_flux.
+         * traces (FluxDerivativeData: J, H, grad_J, mixed_H; F is not read). @p normal as in compute_numerical_flux, @p blocks as in kt_flux_from_traces.
          */
-        template <typename WaveSpeedStrategy, typename Model, typename NumberType, int dim, size_t n_components>
+        template <typename WaveSpeedStrategy, typename NumberType, int dim, size_t n_components>
         KTNumFluxJacobianData<dim, NumberType, n_components>
         kt_numflux_jacobian_from_derivatives(const FluxDerivativeData<NumberType, dim, n_components> &plus,
                                              const FluxDerivativeData<NumberType, dim, n_components> &minus,
                                              const std::array<NumberType, n_components> &u_plus,
                                              const std::array<NumberType, n_components> &u_minus,
-                                             const dealii::Tensor<1, dim> &normal, const Model &model)
+                                             const dealii::Tensor<1, dim> &normal,
+                                             const std::array<int, n_components> &blocks)
         {
           // One wave speed per block, and its derivative, from the flux jacobian restricted to
           // that block. This has to mirror kt_flux_from_traces exactly -- a residual and a
           // jacobian that disagree about the dissipation are an inconsistent linearisation, which is
           // worse than either choice on its own. See AbstractModel::wave_speed_blocks.
-          std::array<int, n_components> blocks;
-          model.wave_speed_blocks(blocks);
-
           const auto a = per_block<n_components, std::array<NumberType, dim>>(blocks, [&](const int block) {
             return WaveSpeedStrategy::template compute_speeds<NumberType, dim, n_components>(
                 restrict_jacobian_to_block<NumberType, dim, n_components>(plus.J, blocks, block),
@@ -393,7 +388,7 @@ namespace DiFfRG
        * takes the larger over both traces of the spectral radius of \f$\partial F_d / \partial u\f$. With
        * Model::wave_speed_blocks, each block of components gets the speed of its own diagonal block of
        * \f$\partial F_d / \partial u\f$; a component marked `no_wave_speed` gets \f$a = 0\f$ and must have zero flux
-       * (asserted in debug builds).
+       * (asserted in debug builds). The components left out by request_components() form one extra block.
        *
        * **Diffusive flux.** \f$D_f = \tfrac12 \big[ D(\bar u_K, \hat g_K) + D(\bar u_N, \hat g_N) \big]\f$ with
        * \f$N\f$ the neighbour across \f$f\f$ and \f$\hat g\f$ a cell's least-squares gradient over its \f$2d\f$ face
@@ -635,17 +630,17 @@ namespace DiFfRG
          * dominates the assembly. The FE path of make_solution_sample() does not apply, since DG0 shape functions
          * have zero gradient.
          */
-        auto extractor_sample(const VectorType &solution_global) const
+        const SolutionSample<dim, NumberType> &extractor_sample(const VectorType &solution_global) const
         {
           std::vector<types::global_dof_index> cell_dofs(n_components);
-          auto sample = make_solution_sample<dim, NumberType>(dof_handler, mapping, n_components,
-                                                              [&](const Iterator &cell, const Point &,
-                                                                  std::vector<NumberType> &values,
-                                                                  std::vector<Tensor<1, dim, NumberType>> &) {
-                                                                cell->get_dof_indices(cell_dofs);
-                                                                for (uint c = 0; c < n_components; ++c)
-                                                                  values[c] = solution_global[cell_dofs[c]];
-                                                              });
+          auto &sample =
+              this->sample_cache.fill(dof_handler, mapping, n_components,
+                                      [&](const Iterator &cell, const Point &, std::vector<NumberType> &values,
+                                          std::vector<Tensor<1, dim, NumberType>> &) {
+                                        cell->get_dof_indices(cell_dofs);
+                                        for (uint c = 0; c < n_components; ++c)
+                                          values[c] = solution_global[cell_dofs[c]];
+                                      });
           sample.compute_central_difference_gradients();
           return sample;
         }
@@ -730,7 +725,25 @@ namespace DiFfRG
                      : internal::reverse_face_reconstruction(face.state.reconstruction);
         }
 
+        /**
+         * @brief Only the rows of the components set in @p mask are wanted (see BatchOutput::request_components). KT
+         * still computes every row, but puts the other components into a wave-speed block of their own, so that their
+         * fluxes do not set the dissipation of the wanted ones.
+         */
+        void request_components(const std::array<bool, n_components> &mask) { requested_components = mask; }
+
       private:
+        /// Model::wave_speed_blocks, with the components left out by request_components() in one extra block.
+        std::array<int, n_components> wave_speed_blocks() const
+        {
+          std::array<int, n_components> blocks;
+          model.wave_speed_blocks(blocks);
+          const int unrequested = *std::max_element(blocks.begin(), blocks.end()) + 1;
+          for (uint c = 0; c < n_components; ++c)
+            if (!requested_components[c] && blocks[c] != def::no_wave_speed) blocks[c] = unrequested;
+          return blocks;
+        }
+
         auto reconstruction() const { return FV::MeshReconstruction<dim, NumberType, n_components>(mesh_); }
         template <HasAssemblyContextView Context>
         void run_fv_kt_pre_assembly_hook(const AssemblyStage stage, const Context &context)
@@ -1073,8 +1086,8 @@ namespace DiFfRG
         {
           const size_t minus = 2 * p, plus = 2 * p + 1;
           const auto [F_plus, F_minus, a_half] =
-              internal::kt_flux_from_traces<WaveSpeedStrategy, Model, NumberType, dim, n_components>(
-                  trace_F[plus], trace_F[minus], trace_J[plus], trace_J[minus], model);
+              internal::kt_flux_from_traces<WaveSpeedStrategy, NumberType, dim, n_components>(
+                  trace_F[plus], trace_F[minus], trace_J[plus], trace_J[minus], wave_speed_blocks());
           return internal::compute_numerical_flux(F_plus, F_minus, a_half, state.u_plus, state.u_minus, n);
         }
 
@@ -1337,9 +1350,9 @@ namespace DiFfRG
 
           const auto &state = trace_faces[p].get().state.reconstruction;
           const auto j_numflux =
-              internal::kt_numflux_jacobian_from_derivatives<WaveSpeedStrategy, Model, NumberType, dim, n_components>(
+              internal::kt_numflux_jacobian_from_derivatives<WaveSpeedStrategy, NumberType, dim, n_components>(
                   trace_derivatives[2 * p + 1 - first_trace], trace_derivatives[2 * p - first_trace], state.u_plus,
-                  state.u_minus, n_face, model);
+                  state.u_minus, n_face, wave_speed_blocks());
           std::array<const DiffusionSideJacobian *, 2> j_diffusion{};
           if constexpr (Model::use_diffusion_flux)
             j_diffusion = {&trace_diffusion_jacobians[2 * p - first_trace],
@@ -1491,8 +1504,7 @@ namespace DiFfRG
           const DiFfRG::internal::LocalVariables<VectorType> local_variables(variables);
           const auto state = this->constrained(solution, solution_dot);
           const VectorType &solution_global = state.u(), &solution_global_dot = state.u_dot();
-          // The extractors at the EoM, as in the FEM assemblers; extract() also lets the model refresh state its
-          // flux depends on before the fluxes are evaluated.
+          // The extractors at the EoM, as in the FEM assemblers; the model's hooks read them from the solution tuple.
           DiFfRG::internal::PhaseTimer phase(residual_times);
           Extractors extracted{};
           if constexpr (Components::count_extractors() > 0)
@@ -1813,6 +1825,12 @@ namespace DiFfRG
 
         /// The bound on one stacked AD evaluation: /discretization/batched/max_stacked_points.
         size_t max_stacked_points = 0;
+        /// The components whose rows are wanted, see request_components().
+        std::array<bool, n_components> requested_components = [] {
+          std::array<bool, n_components> all;
+          all.fill(true);
+          return all;
+        }();
         /// References to the shared faces needed by locally owned cells, in mesh order.
         std::vector<std::reference_wrapper<typename Mesh::Face>> trace_faces;
         /// The owned cells, colored for the phase-3 scatter; owned cell k has source points k * n_q, ...

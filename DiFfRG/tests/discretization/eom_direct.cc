@@ -120,6 +120,41 @@ TEST_CASE("Direct two-field EoM retains a singular source below the first FV cen
       });
 }
 
+TEST_CASE("Direct EoM accepts a root whose residual is limited by the roundoff of large EoM terms",
+          "[EoM][direct][source]")
+{
+  // The singular-source test above scaled by u = 9e6: the Newton iterates are the same, but both terms of the EoM are
+  // ~9e6, so the residual cannot drop below ~1e-9 (one ulp of 9e6), far above abs_tol = 1e-12. The root is converged
+  // in position, which the search has to accept.
+  const double u = 9e6, root = .00005, c = u * std::sqrt(2. * root);
+  const unsigned int degree = GENERATE(0u, 1u, 3u);
+  check_field<2>(
+      degree, [&](const auto &p) { return std::array<double, 2>{{u, 3 * (p[1] - .417)}}; },
+      [&](const auto &p, const auto &v) {
+        return std::array<double, 2>{{v[0] - c / (std::sqrt(2 * p[0]) + 1e-14), v[1]}};
+      },
+      [&](const auto &result) {
+        CHECK(result.point.distance(Point<2>(root, .417)) < 1e-10);
+        REQUIRE(result.candidates.size() == 1);
+        CHECK(result.candidates[0].residual < 1e-6);
+      });
+}
+
+TEST_CASE("Direct EoM refinement does not take a stalled gradient step for convergence", "[EoM][direct]")
+{
+  // f = (r + k x, 0) has a singular Jacobian and no root in the box. Newton falls back to the gradient step
+  // -J^T f = (-k r, 0) ~ 1e-22, which cannot move x = 0.5; the residual r ~ 1e-10 must still be tested.
+  const double r = 1e-10, k = 1e-12;
+  const auto field = [&](const Point<2> &p) { return Eigen::Vector2d(r + k * p[0], 0.); };
+  const Point<2> lower(0., 0.), upper(1., 1.);
+  DiFfRG::internal::EoMRejection<2> rejection;
+  const auto candidate = DiFfRG::internal::refine_direct_eom_candidate<2>(
+      field, Point<2>(.5, .5), lower, upper, lower, upper, {0, 0}, Config::EoMConfig{}, &rejection);
+  CHECK_FALSE(candidate.has_value());
+  REQUIRE(rejection.reason != nullptr);
+  CHECK(std::string(rejection.reason) == "residual above EoM_abs_tol");
+}
+
 TEST_CASE("Direct EoM respects physical planes cutting through cells", "[EoM][direct][boundary]")
 {
   const DiFfRG::internal::EoMSearchBox<2> physical_bounds{Point<2>(0., 0.), Point<2>(.9, .9)};
