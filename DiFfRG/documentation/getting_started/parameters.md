@@ -134,7 +134,7 @@ Read by IDA, implicit Euler, TR-BDF2 and the FE part of the IDA hybrids.
 | `minimal_dt` | double | 1e-14 | Smallest step; a stepper stuck below it aborts the run. |
 | `maximal_dt` | double | 1 | Largest step. |
 | `max_non_linear_iterations` | uint | 3 | Newton iterations per IDA step attempt. |
-| `iterative_refinement` | bool | true | Refine every `UMFPack` solve iteratively. |
+| `iterative_refinement` | bool | true | Refine every `UMFPack` solve iteratively (not TR-BDF2). |
 | `local_tolerance_refresh` | double | 4 | For models with per-dof tolerances: IDA adopts new tolerances when one would be tighter or looser than the current one by more than this factor. |
 | `jacobian_diagnostics` | bool | false | Write `<run>_jacobian_diagnostics.csv`, see [Output](output.md#diagnostics). |
 

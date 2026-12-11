@@ -15,7 +15,7 @@ namespace DiFfRG
   using namespace dealii;
 
   /**
-   * @brief Newton's method for \f$F(u) = 0\f$, used by TimeStepperImplicitEuler and TimeStepperTRBDF2.
+   * @brief Newton's method for \f$F(u) = 0\f$, used by TimeStepperImplicitEuler.
    *
    * The caller sets three callbacks: residual(F, u) computes \f$F(u)\f$, update_jacobian(u) assembles (and e.g.
    * factorizes) \f$J = \partial F/\partial u\f$, lin_solve(du, F) solves \f$J\, du = F\f$. An iteration sets
@@ -25,8 +25,9 @@ namespace DiFfRG
    *   E = \sqrt{\frac{1}{N} \sum_{i=1}^N \left(\frac{du_i}{\text{abstol} + \text{reltol}\,\max(|u^0_i|, |u_i|)}
    *   \right)^2}\,,
    * \f]
-   * with the initial guess \f$u^0\f$ and \f$N\f$ unknowns; the iteration has converged when \f$E \le 0.1\f$. The
-   * timesteppers pass their local error tolerances, so the remaining Newton error is a tenth of what a step may make.
+   * with the initial guess \f$u^0\f$ and \f$N\f$ unknowns; the iteration has converged when \f$E \le 0.1\f$.
+   * TimeStepperImplicitEuler passes its local error tolerances, so the remaining Newton error is a tenth of what a step
+   * may make.
    *
    * The Jacobian is not rebuilt in the first iteration (the one from the previous call, or from reinit(), is reused);
    * later iterations rebuild it whenever the previous one contracted too slowly,

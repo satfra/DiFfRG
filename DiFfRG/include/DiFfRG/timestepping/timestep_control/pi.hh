@@ -15,7 +15,8 @@ namespace DiFfRG
    *   q = \frac{1}{0.9}\, \frac{E_n^{\beta_1}}{E_{n-1}^{\beta_2}}\,, \qquad \beta_1 = \frac{0.7}{p}\,, \quad
    *   \beta_2 = \frac{0.4}{p}\,,
    * \f]
-   * where \f$p\f$ is the order of the method, \f$q\f$ is clipped to [0.1, 5] and set to 1 within [0.99, 1.2].
+   * where \f$p\f$ is the order of the method, \f$q\f$ is clipped to [0.1, 5] and set to 1 within the dead band
+   * [0.99, 1.2] (see set_dead_band()).
    * \f$E_{n-1}\f$ is floored at \f$10^{-4}\f$. A failed step is retried with at most half the step size. The
    * coefficients are close to the PI defaults of OrdinaryDiffEq.jl. For ImplicitEuler and TRBDF2 \f$E\f$ is the
    * weighted norm of their local error estimate; a step that throws (e.g. rejected with \f$E > 1\f$) is retried with a
@@ -41,6 +42,13 @@ namespace DiFfRG
       qoldinit = 1e-4;
       qold = qoldinit;
       gamma = 0.9;
+    }
+
+    /// Keep the step size when \f$q\f$ falls within [lo, hi]; [1, 1] disables the dead band.
+    void set_dead_band(const double lo, const double hi)
+    {
+      qsteady_min = lo;
+      qsteady_max = hi;
     }
 
   protected:

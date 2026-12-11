@@ -23,7 +23,7 @@ TEST_CASE("Test TRBDF2 with DG constant model", "[timestepping][constant][trbdf2
   using TimeStepper = TimeStepperTRBDF2<Assembler>;
   REQUIRE(run<Model, Discretization, Assembler, TimeStepper>(
       "test_trbdf2_constant_dg", 1e-3, "jacobian_diagnostics.csv", static_cast<double>(ImplicitTimestepperKind::trbdf2),
-      {1., 2.}));
+      {static_cast<double>(ImplicitTimestepperStage::trapezoidal)}));
 }
 TEST_CASE("Test TRBDF2 with DG exponential model", "[timestepping][exponential][trbdf2][dg]")
 {

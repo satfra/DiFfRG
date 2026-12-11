@@ -238,18 +238,11 @@ bool run(std::string test_name, double expected_precision, const std::string &re
           valid &= values[beta_index] == 1.;
           valid &= is_close(values[residual_weight_index], values[current_h_index], 1.e-12);
         } else if (expected_stepper_kind == static_cast<double>(ImplicitTimestepperKind::trbdf2)) {
+          // Both stages share the Newton matrix dm/du' + (gamma / 2) h (dm/du + dR/du).
           const double gamma = 2. - std::sqrt(2.);
-          const auto stage = static_cast<ImplicitTimestepperStage>(static_cast<unsigned int>(values[stage_index]));
-          if (stage == ImplicitTimestepperStage::trapezoidal) {
-            valid &= values[alpha_index] == 1.;
-            valid &= values[beta_index] == 1.;
-            valid &= is_close(values[residual_weight_index] / values[current_h_index], gamma / 2., 1.e-5);
-          } else if (stage == ImplicitTimestepperStage::bdf2) {
-            // The BDF2 stage is scaled to share the trapezoidal stage's Jacobian.
-            valid &= values[alpha_index] == 1.;
-            valid &= values[beta_index] == 1.;
-            valid &= is_close(values[residual_weight_index] / values[current_h_index], gamma / 2., 1.e-5);
-          }
+          valid &= values[alpha_index] == 1.;
+          valid &= is_close(values[beta_index] / values[current_h_index], gamma / 2., 1.e-5);
+          valid &= is_close(values[residual_weight_index] / values[current_h_index], gamma / 2., 1.e-5);
         }
       } while (std::getline(table, data_line));
 

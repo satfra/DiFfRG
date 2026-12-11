@@ -335,6 +335,17 @@
 
 ### Fixed
 
+- `TimeStepperTRBDF2` started each Newton iteration from the old solution, evaluated at the new RG scale. Where the
+  flux has a singularity close to the solution (a propagator pole in the broken phase of an O(N) flow), that guess lay
+  beyond it, so the residual was non-finite and the step was cut over and over. ONfiniteT (CG or KT, rel_tol 1e-7) did
+  not finish in 5 min; it now takes 0.33-0.45 s. The stages start from the extrapolated solution of the previous step,
+  Newton keeps its matrix across stages and steps (rescaled when the step size changes, reassembled when it converges
+  slowly) and stops on a contraction-rate estimate. As in IDA, each stage solves `m(u, du/dt) + R(u) = 0` with `du/dt`
+  read off the stage formula, so a step costs 3-4 residuals and no mass evaluations instead of ~14 residuals. A mass
+  that depends on `u` besides `du/dt` was integrated as `d/dt m(u, u)` before; it now enters as in IDA. Results agree
+  with the old stepper within its tolerance. The BDF2 stage no longer assembles a Jacobian of its own unless its
+  Newton iteration fails. TRBDF2 ignores `/timestepping/implicit/iterative_refinement` (its Newton iteration solves
+  with an approximate matrix anyway) and its step controller has no dead band.
 - The blocking `get(NT &dest, ...)` of `QuadratureIntegrator`, `QuadratureIntegrator_fT` and `IntegratorLat` on
   `GPU_exec` and `KokkosHost_exec` can be called from several threads on one instance (it locks; the cost is within
   noise). Concurrent calls used to share one result buffer and the hoisted-kernel and point tables, giving wrong
@@ -376,6 +387,8 @@
 
   2D KT app, 256² cells (263k potential DoFs), one thread for BLAS: raw potential alone 8.5 s -> 5.0 s on a new
   mesh and 0.73 s -> 0.16 s per output frame; EoM and raw potential together 16.8 s -> 5.1 s and 1.41 s -> 0.30 s.
+- `UMFPack` keeps its symbolic analysis (the fill-reducing ordering) while the pattern of nonzero matrix entries
+  stays the same and only refactorizes numerically; TRBDF2 on ONfiniteT is 2-5% faster.
 - The timesteppers report the duration of every linear solve, also of a direct solver, which reports no iteration
   count; before, UMFPACK solves were not reported at all. Progress durations are fractional milliseconds (they were
   truncated to whole ones, so every sub-millisecond callback read 0).

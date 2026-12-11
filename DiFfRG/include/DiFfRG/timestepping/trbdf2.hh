@@ -10,8 +10,6 @@
 #include <DiFfRG/discretization/data/output_session.hh>
 #include <DiFfRG/timestepping/abstract_timestepper.hh>
 #include <DiFfRG/timestepping/default_linear_solver.hh>
-#include <DiFfRG/timestepping/solver/kinsol.hh>
-#include <DiFfRG/timestepping/solver/newton.hh>
 #include <DiFfRG/timestepping/timestep_control/pi.hh>
 
 namespace DiFfRG
@@ -19,27 +17,44 @@ namespace DiFfRG
   /**
    * @brief TR-BDF2 with adaptive step size: a trapezoidal stage followed by a BDF2 stage, second order.
    *
-   * With \f$\gamma = 2 - \sqrt 2\f$ and the notation of abstract_timestepper.hh, a step from \f$u_n\f$ solves first
-   * for \f$u_\gamma\f$ at \f$t_n + \gamma\Delta t\f$, then for \f$u_{n+1}\f$:
+   * With \f$\gamma = 2 - \sqrt 2\f$, \f$d = \gamma/2\f$ and the notation of abstract_timestepper.hh, the flow
+   * \f$m(u, u') + R(u) = 0\f$ is solved first for \f$u_\gamma\f$ at \f$t_n + \gamma\Delta t\f$, then for
+   * \f$u_{n+1}\f$. Each stage solves the flow at its own time, with \f$u'\f$ given by the stage formula
    * \f[
-   *   m(u_\gamma) - m(u_n) + \frac{\gamma\Delta t}{2}\big(R(u_n) + R(u_\gamma)\big) = 0\,,
+   *   u'_\gamma = \frac{u_\gamma - u_n}{d\,\Delta t} - u'_n\,, \qquad
+   *   u'_{n+1} = \frac{u_{n+1} - c_\gamma u_\gamma + c_n u_n}{d\,\Delta t}\,, \qquad
+   *   c_\gamma = \frac{1}{\gamma(2-\gamma)}\,,\quad c_n = (1-\gamma)^2 c_\gamma
    * \f]
-   * \f[
-   *   m(u_{n+1}) - \frac{m(u_\gamma)}{\gamma(2 - \gamma)} + \frac{(1 - \gamma)^2}{\gamma(2 - \gamma)}\, m(u_n)
-   *   + \frac{\gamma}{2}\Delta t\, R(u_{n+1}) = 0\,,
-   * \f]
-   * using \f$(1-\gamma)/(2-\gamma) = \gamma/2\f$. Both stages thus have the Newton matrix
-   * \f$M + \frac{\gamma}{2}\Delta t\, J\f$, \f$J = \partial R/\partial u\f$, and share one Jacobian and linear solver.
+   * (trapezoidal rule, then BDF2; \f$(1-\gamma)/(2-\gamma) = d\f$). Both stages thus have the Newton matrix
+   * \f$A = M + d\,\Delta t\, J\f$ with \f$M = \partial m/\partial u'\f$ and
+   * \f$J = \partial(m + R)/\partial u\f$. As in IDA, \f$u'\f$ is read off the stage formulas, so a step costs
+   * one residual per Newton iteration and nothing else. A stage that converged poorly leaves \f$u'_n\f$ inconsistent
+   * with \f$u_n\f$, though. After a failed attempt (and at the start or on a new mesh, with \f$u'_n = 0\f$) the
+   * defect \f$r_n = m(u_n, u'_n) + R(u_n)\f$ is therefore evaluated, and the trapezoidal stage uses
+   * \f$u'_n - M^{-1} r_n\f$, by adding \f$r_n\f$ to its residual.
    *
-   * The step size is chosen by a PI controller (TC_PI) from the local error estimate of Bank et al. (1985),
+   * **Newton.** Each stage starts from the quadratic through the last three solution values (\f$u_{n-1}\f$,
+   * \f$u_{\gamma, n-1}\f$, \f$u_n\f$ for the first stage; \f$u_{\gamma, n-1}\f$, \f$u_n\f$, \f$u_\gamma\f$ for the
+   * second), extrapolated to the stage time. This keeps the iterates near the solution, which matters where the
+   * flux is singular close to it (e.g. a propagator pole). The iteration is a simplified Newton with \f$A\f$ kept
+   * across stages and steps; it has converged when the remaining error, estimated from the contraction rate
+   * \f$\rho\f$ as \f$\rho/(1-\rho)\,\|\delta u\|\f$, is below 0.1 in the norm of the local error test. For the first
+   * iteration of a stage the rate last measured with the same \f$A\f$ is used (times 2), in at most three stages in
+   * a row. \f$A\f$ is reassembled at the next step if Newton contracted slower than \f$\rho = 0.3\f$, and right away
+   * (once per stage) if Newton fails with an \f$A\f$ from an earlier step; it is rescaled and refactorized without
+   * reassembly when \f$\Delta t\f$ changed by more than 50%. Direct solves skip iterative refinement
+   * (/timestepping/implicit/iterative_refinement is ignored).
+   *
+   * **Step size.** A PI controller (TC_PI, without dead band) works from the local error estimate of Bank et al.
+   * (1985),
    * \f[
-   *   \Big(M + \frac{\gamma}{2}\Delta t\, J\Big)\, e = 2 k \Delta t \Big(-\frac{R(u_n)}{\gamma}
-   *   + \frac{R(u_\gamma)}{\gamma(1-\gamma)} - \frac{R(u_{n+1})}{1-\gamma}\Big)\,, \qquad
+   *   A\, e = 2 k \Delta t\, M \Big(\frac{u'_n}{\gamma}
+   *   - \frac{u'_\gamma}{\gamma(1-\gamma)} + \frac{u'_{n+1}}{1-\gamma}\Big)\,, \qquad
    *   k = \frac{-3\gamma^2 + 4\gamma - 2}{12(2-\gamma)}\,.
    * \f]
    * A step is rejected and retried with a smaller \f$\Delta t\f$ if
    * \f$\sqrt{\frac1N\sum_i (e_i / (\text{atol} + \text{rtol}\max(|u_{n,i}|, |u_{n+1,i}|)))^2} > 1\f$, with atol, rtol =
-   * /timestepping/implicit/abs_tol, rel_tol (which also set Newton's tolerance). Steps stay in
+   * /timestepping/implicit/abs_tol, rel_tol (the same norm measures the Newton error). Steps stay in
    * [implicit/minimal_dt, implicit/maximal_dt]; at minimal_dt a step is accepted regardless of the error estimate
    * and of Newton convergence.
    * Frames are written at \f$t_\text{start} + n\,\f$output_dt, and at the final time, interpolated within the step that
@@ -92,17 +107,17 @@ namespace DiFfRG
 
     // The interface TC_PI uses to control the step; valid only during run().
 
-    /// Jacobians built in the last step, both stages.
-    uint get_jacobians();
+    /// Jacobians assembled in the last attempted step.
+    uint get_jacobians() const { return jacobians_last_step; }
     /// Weighted RMS norm of the local error estimate of the last attempted step (infinite if Newton failed).
     double get_error() const { return error_estimate; }
-    /// Accept steps whose Newton iteration did not converge; see Newton::set_ignore_nonconv.
-    void set_ignore_nonconv(bool x);
+    /// Accept steps whose Newton iteration did not converge (non-finite residuals still fail the step).
+    void set_ignore_nonconv(bool x) { ignore_nonconv = x; }
 
   private:
-    std::shared_ptr<Newton<VectorType>> ptr_newton_TR;
-    std::shared_ptr<Newton<VectorType>> ptr_newton_BDF2;
     double error_estimate = 0.;
+    bool ignore_nonconv = false;
+    uint jacobians_last_step = 0;
   };
 
   // ##############################################################################

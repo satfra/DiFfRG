@@ -81,7 +81,7 @@
  * | `/timestepping/implicit/rel_tol`                 | double | 1e-7 (warns)  | as abs_tol |
  * | `/timestepping/implicit/max_non_linear_iterations` | uint | 3       | IDA steppers: Newton iterations per step attempt; see IDADriver |
  * | `/timestepping/implicit/local_tolerance_refresh` | double | 4       | IDA without variables and the IDA hybrids, for models with per-dof tolerances; see LocalAbsTolerances |
- * | `/timestepping/implicit/iterative_refinement`    | bool   | true    | UMFPack: refine every direct solve |
+ * | `/timestepping/implicit/iterative_refinement`    | bool   | true    | UMFPack: refine every direct solve (not TRBDF2) |
  * | `/timestepping/implicit/reuse_jacobian`          | bool   | true    | IDA steppers: when IDA changes its step size or order, only add the change of \f$\alpha\,\partial F/\partial\dot u\f$ to the last Jacobian instead of reassembling it; see IDADriver |
  * | `/timestepping/implicit/warm_restart`            | bool   | true    | IDA steppers: after a mesh adaptation continue at the same order and step size, the step history transferred to the new mesh (needs the dependency bundle's IDA internal headers; else, and with false, IDA restarts cold) |
  * | `/timestepping/implicit/jacobian_diagnostics`    | bool   | false   | implicit steppers: write `<run>_jacobian_diagnostics.csv` |
