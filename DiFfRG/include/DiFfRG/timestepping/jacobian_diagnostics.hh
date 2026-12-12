@@ -43,23 +43,16 @@ namespace DiFfRG
     double max_column_max_abs = 0.;
   };
 
-  /// The stepper that built a Jacobian (column `stepper_kind`).
-  enum class ImplicitTimestepperKind : unsigned int {
-    ida = 0,
-    ida_boost_rk = 1,
-    ida_boost_abm = 2,
-    implicit_euler = 3,
-    trbdf2 = 4
-  };
-
-  /// The stage of the step a Jacobian was built for (column `stage`); only TR-BDF2 has two.
-  enum class ImplicitTimestepperStage : unsigned int { main = 0, trapezoidal = 1, bdf2 = 2 };
+  /// The stepper that built a Jacobian (column `stepper_kind`). 3 and 4 are retired, so that older CSV files stay
+  /// unambiguous.
+  enum class ImplicitTimestepperKind : unsigned int { ida = 0, ida_boost_rk = 1, ida_boost_abm = 2, esdirk = 5 };
 
   /// Where and for which step a Jacobian was built; NaN marks fields the stepper does not know.
   struct TimestepperJacobianBuildDiagnostics {
     std::size_t jacobian_build_id = 0;
     ImplicitTimestepperKind stepper_kind = ImplicitTimestepperKind::ida;
-    ImplicitTimestepperStage stage = ImplicitTimestepperStage::main;
+    /// The stage of the step the Jacobian was built for (column `stage`): 0 for IDA, the stage index for ESDIRK.
+    unsigned int stage = 0;
     double step = std::numeric_limits<double>::quiet_NaN();
     double retry_index = std::numeric_limits<double>::quiet_NaN();
     double ida_step = std::numeric_limits<double>::quiet_NaN();
@@ -75,9 +68,8 @@ namespace DiFfRG
   {
   public:
     TimestepperJacobianBuildDiagnostics make_build(const std::size_t build_id,
-                                                   const ImplicitTimestepperKind stepper_kind,
-                                                   const ImplicitTimestepperStage stage, const double current_h,
-                                                   const double alpha, const double beta,
+                                                   const ImplicitTimestepperKind stepper_kind, const unsigned int stage,
+                                                   const double current_h, const double alpha, const double beta,
                                                    const double residual_weight) const
     {
       TimestepperJacobianBuildDiagnostics diagnostics;

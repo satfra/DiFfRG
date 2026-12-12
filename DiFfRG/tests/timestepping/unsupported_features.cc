@@ -70,15 +70,11 @@ namespace
     REQUIRE_THROWS_AS(stepper.run(s.state, 0., 0.1), std::invalid_argument);
   }
 
-  template <typename Assembler> using ImplicitEuler = TimeStepperImplicitEuler<Assembler>;
-  template <typename Assembler> using TRBDF2 = TimeStepperTRBDF2<Assembler>;
   template <typename Assembler> using ExplicitEuler = TimeStepperExplicitEuler<Assembler>;
 } // namespace
 
 TEST_CASE("Steppers without variable support refuse a flow with variables", "[timestepping]")
 {
-  SECTION("ImplicitEuler") { require_refuses_variables<ImplicitEuler>("refuse_ie"); }
-  SECTION("TRBDF2") { require_refuses_variables<TRBDF2>("refuse_trbdf2"); }
   SECTION("ExplicitEuler") { require_refuses_variables<ExplicitEuler>("refuse_ee"); }
 }
 

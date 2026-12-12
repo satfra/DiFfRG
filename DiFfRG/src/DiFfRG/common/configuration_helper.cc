@@ -448,12 +448,7 @@ This is a DiFfRG simulation. You can pass the following optional parameters to t
           {{"final_time", 1.},
            {"output_dt", 1e-1},
            {"explicit",
-            {{"dt", 1e-2},
-             {"minimal_dt", 1e-16},
-             {"maximal_dt", 1e16},
-             {"abs_tol", 1e-3},
-             {"rel_tol", 1e-3},
-             {"coupling_mode", 1}}},
+            {{"dt", 1e-2}, {"minimal_dt", 1e-16}, {"maximal_dt", 1e16}, {"abs_tol", 1e-3}, {"rel_tol", 1e-3}}},
            {"implicit",
             {{"dt", 1e-4}, {"minimal_dt", 1e-14}, {"maximal_dt", 1.}, {"abs_tol", 1e-13}, {"rel_tol", 1e-7}}}}},
          {"output", {{"verbosity", 0}, {"folder", "./"}, {"name", "output"}, {"max_pending_frames", 2}}}});
@@ -521,7 +516,7 @@ This is a DiFfRG simulation. You can pass the following optional parameters to t
               << "    output_dt                     Time interval between output snapshots\n"
               << "    explicit/*                    Explicit timestepper (dt, tolerances)\n"
               << "    implicit/*                    Implicit timestepper (dt, tolerances)\n"
-              << "    explicit/coupling_mode        0: Lag, 1: Stagger (default), 2: Predict\n"
+              << "    explicit/coupling             trailing, half_step_ahead (default) or lookahead\n"
               << "    snapshots/k, snapshots/t      Lists of RG scales / times at which to write flow snapshots\n"
               << "    snapshots/snap_to_output_grid Move snapshot times onto the output grid (default true)\n"
               << "    snapshots/stop_after_last     End the flow after its last snapshot (default false)\n"

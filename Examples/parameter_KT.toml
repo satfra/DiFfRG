@@ -44,7 +44,6 @@ minimal_dt = 1e-16
 maximal_dt = 1e+16
 abs_tol = 0.001
 rel_tol = 0.001
-coupling_mode = 1
 
 [timestepping.implicit]
 dt = 0.0001

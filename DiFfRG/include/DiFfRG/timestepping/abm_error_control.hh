@@ -75,6 +75,11 @@ namespace DiFfRG
 
       const State &error_estimate() const { return error; }
 
+      /// Whether the last step was a multistep one, i.e. the Runge-Kutta start is over.
+      bool started() const { return history.size() >= Steps; }
+      /// Whether doubling the step after the last one keeps Steps points of history to resample from.
+      bool may_double() const { return history.size() + 2 >= 2 * Steps; }
+
       static constexpr double milne_factor()
       {
         const auto g = ab_constants();
@@ -160,10 +165,13 @@ namespace DiFfRG
      *
      * The local error estimate, scaled by abs_tol + rel_tol |x|, must stay below 1, else the step is retaken at half
      * the size -- down to minimal_dt. After Steps steps in a row with an error below 1/4 the step doubles back
-     * towards base_dt: a doubling leaves Steps points of history at the new size, and Steps more steps refill it to
-     * the 2 * Steps a further doubling resamples from, so the multistep order is kept throughout. The estimate does
-     * not fall like dt^(Steps + 1) in practice -- right-hand sides read at an EoM or from interpolated spatial data are
-     * not smooth on the scale of dt -- so the growth test cannot rely on that.
+     * towards base_dt, once the history is long enough to keep Steps points at the doubled size: a doubling never
+     * sends the stepper back to its Runge-Kutta start, which costs three times the evaluations of a multistep step.
+     * The estimate does not fall like dt^(Steps + 1) in practice -- right-hand sides read at an EoM or from
+     * interpolated spatial data are not smooth on the scale of dt -- so the growth test cannot rely on that.
+     *
+     * During the Runge-Kutta start, whose embedded estimate does fall like dt^5, a step with an error below 1/64
+     * doubles the next one: a start below base_dt (after a restart, say) costs a few start steps, not a slow ramp.
      *
      * With `aligned`, the step only grows where the time is a multiple of the grown step from t0, so all steps stay
      * on the grid t0 + n base_dt / 2^k and a run whose length is a multiple of base_dt ends exactly on its last step.
@@ -210,7 +218,8 @@ namespace DiFfRG
           t += dt;
           if (prm.enabled) {
             calm_steps = err < 0.25 ? calm_steps + 1 : 0;
-            if (calm_steps >= Stepper::steps && dt < prm.base_dt && may_grow(t, dt)) {
+            const bool grow = stepper.started() ? calm_steps >= Stepper::steps && stepper.may_double() : err < 1. / 64.;
+            if (grow && dt < prm.base_dt && may_grow(t, dt)) {
               dt = std::min(2. * dt, prm.base_dt);
               calm_steps = 0;
             }

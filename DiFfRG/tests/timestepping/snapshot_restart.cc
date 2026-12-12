@@ -113,12 +113,7 @@ namespace
           {{"final_time", final_time},
            {"output_dt", 5e-2},
            {"explicit",
-            {{"dt", 1e-3},
-             {"minimal_dt", 1e-7},
-             {"maximal_dt", 1e-2},
-             {"abs_tol", 1e-12},
-             {"rel_tol", 1e-10},
-             {"coupling_mode", 1}}},
+            {{"dt", 1e-3}, {"minimal_dt", 1e-7}, {"maximal_dt", 1e-2}, {"abs_tol", 1e-12}, {"rel_tol", 1e-10}}},
            {"implicit",
             {{"dt", 1e-3}, {"minimal_dt", 1e-7}, {"maximal_dt", 5e-2}, {"abs_tol", 1e-12}, {"rel_tol", 1e-10}}}}},
          {"output", {{"verbosity", 0}, {"vtk", false}}}});
@@ -277,8 +272,7 @@ namespace
   template <typename Assembler> using IDA_ABM = TimeStepperSUNDIALS_IDA_BoostABM<Assembler>;
   template <typename Assembler> using RK54 = TimeStepperBoostRK54<Assembler>;
   template <typename Assembler> using IDA_RK = TimeStepperSUNDIALS_IDA_BoostRK54<Assembler>;
-  template <typename Assembler> using ImplicitEuler = TimeStepperImplicitEuler<Assembler>;
-  template <typename Assembler> using TRBDF2 = TimeStepperTRBDF2<Assembler>;
+  template <typename Assembler> using ESDIRK = TimeStepperESDIRK<Assembler>;
   template <typename Assembler> using ExplicitEuler = TimeStepperExplicitEuler<Assembler>;
   template <typename Assembler> using ABM = TimeStepperBoostABM<Assembler>;
   template <typename Assembler> using RK4 = TimeStepperRK<Assembler>;
@@ -421,8 +415,7 @@ TEST_CASE("Every stepper restarts exactly where the seed run continues", "[snaps
 {
   // ModelExp grows like e^t, so a restart that ignored the snapshot would end a factor e^{1/2} off.
   using Model = Testing::ModelExp<1>;
-  SECTION("Implicit Euler") { require_restart_reproduces<Model, DGDisc<Model>, DGAsm<Model>, ImplicitEuler>("ie"); }
-  SECTION("TRBDF2") { require_restart_reproduces<Model, DGDisc<Model>, DGAsm<Model>, TRBDF2>("trbdf2"); }
+  SECTION("ESDIRK") { require_restart_reproduces<Model, DGDisc<Model>, DGAsm<Model>, ESDIRK>("esdirk"); }
   SECTION("Explicit Euler") { require_restart_reproduces<Model, DGDisc<Model>, DGAsm<Model>, ExplicitEuler>("ee"); }
   SECTION("Boost ABM") { require_restart_reproduces<Model, DGDisc<Model>, DGAsm<Model>, ABM>("abm"); }
   SECTION("IDA + Boost RK")
@@ -430,6 +423,12 @@ TEST_CASE("Every stepper restarts exactly where the seed run continues", "[snaps
     using Hybrid = Testing::ModelHybridTwoWay<1>;
     using Disc = CG::Discretization<Hybrid, RectangularMeshSerial<1>>;
     require_restart_reproduces<Hybrid, Disc, CG::Assembler<Disc>, IDA_RK>("ida_rk", 1e-10);
+  }
+  SECTION("ESDIRK + explicit variables")
+  {
+    using Hybrid = Testing::ModelHybridTwoWay<1>;
+    using Disc = CG::Discretization<Hybrid, RectangularMeshSerial<1>>;
+    require_restart_reproduces<Hybrid, Disc, CG::Assembler<Disc>, ESDIRK>("esdirk_hybrid", 1e-10);
   }
 }
 

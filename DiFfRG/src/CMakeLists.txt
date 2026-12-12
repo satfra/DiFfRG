@@ -56,8 +56,8 @@ set(DiFfRG_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/solver/newton.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/boost_rk.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/boost_abm.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/esdirk.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/explicit_euler.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/implicit_euler.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/rk.cc
     # ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/sundials_arkode.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/ida_driver.cc
@@ -65,7 +65,6 @@ set(DiFfRG_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/sundials_ida_boost_rk.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/sundials_ida_boost_abm.cc
     # ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/sundials_ida_arkode.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/timestepping/trbdf2.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/physics/integration/abstract_integrator.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/physics/integration/map_scheduler.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/DiFfRG/common/quadrature/matsubara.cc

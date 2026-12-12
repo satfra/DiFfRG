@@ -90,14 +90,12 @@ namespace
     REQUIRE_THAT(off_grid.back(), Catch::Matchers::WithinAbs(0.35, 1e-12));
   }
 
-  template <typename Assembler> using ImplicitEuler = TimeStepperImplicitEuler<Assembler>;
-  template <typename Assembler> using TRBDF2 = TimeStepperTRBDF2<Assembler>;
+  template <typename Assembler> using ESDIRK = TimeStepperESDIRK<Assembler>;
   template <typename Assembler> using ExplicitEuler = TimeStepperExplicitEuler<Assembler>;
 } // namespace
 
 TEST_CASE("Frames are written on the output grid", "[timestepping][output]")
 {
-  SECTION("ImplicitEuler") { require_frames_on_grid<ImplicitEuler>("grid_ie"); }
-  SECTION("TRBDF2") { require_frames_on_grid<TRBDF2>("grid_trbdf2"); }
+  SECTION("ESDIRK") { require_frames_on_grid<ESDIRK>("grid_esdirk"); }
   SECTION("ExplicitEuler") { require_frames_on_grid<ExplicitEuler>("grid_ee"); }
 }

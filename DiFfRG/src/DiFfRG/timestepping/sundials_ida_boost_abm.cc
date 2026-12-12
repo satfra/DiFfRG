@@ -16,8 +16,8 @@
 #include <DiFfRG/discretization/common/solution_view.hh>
 #include <DiFfRG/discretization/data/output_session.hh>
 #include <DiFfRG/timestepping/abm_error_control.hh>
-#include <DiFfRG/timestepping/ida_rank_agreement.hh>
 #include <DiFfRG/timestepping/ida_driver.hh>
+#include <DiFfRG/timestepping/ida_rank_agreement.hh>
 #include <DiFfRG/timestepping/jacobian_alpha_update.hh>
 #include <DiFfRG/timestepping/linear_solver/GMRES.hh>
 #include <DiFfRG/timestepping/linear_solver/PETScDirect.hh>
@@ -131,7 +131,7 @@ namespace DiFfRG
 
     internal::ABMWithErrorEstimate<8> variable_stepper;
 
-    // [PREDICT, mode 2] Persistent cache for the forward lookahead: a copy of the multistep
+    // [PREDICT] Persistent cache for the forward lookahead: a copy of the multistep
     // stepper plus the lookahead trajectory it has produced beyond the committed buffer
     // front. The cache is valid until the committed buffer / checkpoints change (i.e. until
     // commit_segment_to runs, which happens between IDA steps, never within one Newton
@@ -240,28 +240,26 @@ namespace DiFfRG
     const double base_dt = std::min(expl.dt, expl.maximal_dt);
     double cur_dt = base_dt;
 
-    // How the explicit variable couples to the (implicit) spatial block, via
-    // /timestepping/explicit/coupling_mode:
-    //   0 LAG             : the explicit buffer lags IDA; the committed/output trajectory
-    //                        reads the spatial coupling *interpolated* between accepted
-    //                        checkpoints (best one-way accuracy), and v is served to IDA by
-    //                        a forward predictor (cheap, but the served v plateaus -> the
-    //                        two-way coupling error floors). One set of explicit steps.
-    //   1 STAGGER (default): the explicit grid leads the *accepted* region by half a step
-    //                        (midpoint-triggered, advance_lead_half); the spatial coupling
-    //                        is extrapolated only half an explicit step, and IDA's
-    //                        sub-queries past the midpoint are served by interpolation.
-    //                        One set of explicit steps (minimal cost); trades a bounded
-    //                        half-step extrapolation in the output for an interpolated v.
-    //   2 PREDICT (expensive): keeps the LAG committed/output path (interpolated coupling)
-    //                        AND additionally serves v to IDA from a separate forward
-    //                        lookahead integration interpolated to the query time -- both
-    //                        coupling arrows interpolated (best accuracy) at the cost of a
-    //                        second set of explicit RHS evaluations.
-    const int coupling_mode = config.get_int("/timestepping/explicit/coupling_mode", 1);
-    const bool mode_lag = (coupling_mode == 0);
-    const bool mode_stagger = (coupling_mode == 1);
-    const bool mode_predict = (coupling_mode == 2);
+    // How the explicit variables couple to the implicit spatial block, chosen by /timestepping/explicit/coupling; the
+    // code calls the options LAG, STAGGER and PREDICT:
+    //   trailing (LAG): the explicit buffer lags IDA. The committed/output trajectory reads the spatial coupling
+    //     interpolated between accepted checkpoints (best one-way accuracy), and v is served to IDA by a forward
+    //     predictor (cheap, but the served v plateaus, so the two-way coupling error floors). One set of explicit
+    //     steps.
+    //   half_step_ahead (STAGGER, default): the explicit grid leads the accepted region by half a step
+    //     (midpoint-triggered, advance_lead_half). The spatial coupling is extrapolated only half an explicit step, and
+    //     IDA's queries past the midpoint are served by interpolation. One set of explicit steps; trades a bounded
+    //     half-step extrapolation in the output for an interpolated v.
+    //   lookahead (PREDICT, expensive): the LAG committed/output path, and in addition v served to IDA from a separate
+    //     forward lookahead integration, interpolated to the query time. Both coupling directions are interpolated
+    //     (best accuracy) at the cost of a second set of explicit right-hand-side evaluations.
+    const std::string coupling = config.get_string("/timestepping/explicit/coupling", "half_step_ahead");
+    const bool mode_lag = coupling == "trailing";
+    const bool mode_stagger = coupling == "half_step_ahead";
+    const bool mode_predict = coupling == "lookahead";
+    if (!mode_lag && !mode_stagger && !mode_predict)
+      throw std::invalid_argument("TimeStepperSUNDIALS_IDA_BoostABM: unknown /timestepping/explicit/coupling \"" +
+                                  coupling + "\"; choose trailing, half_step_ahead or lookahead.");
     // Largest IDA time confirmed accepted (drives the half-step trigger in STAGGER mode).
     double t_accepted = t_start;
 
@@ -321,7 +319,7 @@ namespace DiFfRG
 
     // [STAGGER, investigation] Re-anchor the forward predictor at the explicit buffer's
     // front, with a slope from backward-differencing the last two buffer points (no extra
-    // RHS eval). Needed because mode 1 never calls commit_segment_to, so otherwise the
+    // RHS eval). Needed because STAGGER never calls commit_segment_to, so otherwise the
     // predictor stays frozen at t_start with t_start's slope and is served (stale) for
     // every first-half query.
     auto refresh_predictor_from_buffer_tail = [&]() {
@@ -439,7 +437,7 @@ namespace DiFfRG
       if (spatial_ckpt_times.empty() || t - spatial_ckpt_times.back() >= 0.5 * cur_dt - 1e-12) push_checkpoint(t, S);
     };
 
-    // [PREDICT, mode 2] Serve v(t) to IDA from a forward LOOKAHEAD, CACHED per accepted
+    // [PREDICT] Serve v(t) to IDA from a forward LOOKAHEAD, CACHED per accepted
     // frontier. The committed/output buffer keeps advancing via the LAG path's
     // commit_segment_to (interpolated coupling), so both arrows are interpolated -- best
     // accuracy. The lookahead trajectory (look_times / look_states), produced by a copy of
@@ -756,9 +754,9 @@ namespace DiFfRG
 
     // Start the explicit side over at t, with the variables in variable_y: they are committed at t, and the Adams
     // history, the spatial checkpoints and the predictor slope, which would reach back across t, are dropped. The
-    // explicit steps then begin again with their Runge-Kutta start, which has no error estimate: with error control
-    // they begin at an eighth of the step and grow back, so that the first step does not cross the transient that
-    // usually follows a restart in one go. (In the stagger mode IDA is served an extrapolation from t until that
+    // explicit steps then begin again with their Runge-Kutta start: with error control at an eighth of the step,
+    // doubling while the start steps stay accurate, so that the first step does not cross the transient that usually
+    // follows a restart in one go. (In the stagger mode IDA is served an extrapolation from t until that
     // step is taken, half a step later; replacing it by a step across a fast transient is a jump IDA cannot follow.)
     auto restart_explicit_side = [&](const double t, const VectorType &sol) {
       if (expl.error_control) cur_dt = std::max(base_dt / 8., expl.minimal_dt);

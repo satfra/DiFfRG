@@ -1,8 +1,13 @@
 #pragma once
 
+// DiFfRG
+#include <DiFfRG/common/linear_algebra.hh>
+#include <DiFfRG/common/mpi.hh>
+
 // standard library
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <stdexcept>
 
 namespace DiFfRG
@@ -16,18 +21,44 @@ namespace DiFfRG
 
     /**
      * @brief Weighted RMS norm of a local error estimate \f$e\f$ between the states \f$a\f$ and \f$b\f$,
-     * \f[ \sqrt{\frac1N \sum_i \Big(\frac{e_i}{\text{atol} + \text{rtol} \max(|a_i|, |b_i|)}\Big)^2}\,. \f]
-     * A step is accurate enough if this is at most 1.
+     * \f[ \sqrt{\frac1N \sum_i \Big(\frac{e_i}{\text{atol}_i + \text{rtol} \max(|a_i|, |b_i|)}\Big)^2}\,, \f]
+     * with \f$\text{atol}_i\f$ = @p local_atol if given (per-dof tolerances, same layout), else @p atol. A step is
+     * accurate enough if this is at most 1. For distributed vectors (same layout) the sum runs over all ranks, and
+     * every rank gets the same result.
      */
     template <typename VectorType>
     double weighted_rms(const VectorType &e, const VectorType &a, const VectorType &b, const double atol,
-                        const double rtol)
+                        const double rtol, const VectorType *local_atol = nullptr)
     {
+      const auto add_terms = [rtol](const auto &e_, const auto &a_, const auto &b_, const auto &atol_at,
+                                    const std::size_t n) {
+        double sum = 0.;
+        for (std::size_t i = 0; i < n; ++i) {
+          const double w = atol_at(i) + rtol * std::max(std::abs(a_[i]), std::abs(b_[i]));
+          sum += (e_[i] / w) * (e_[i] / w);
+        }
+        return sum;
+      };
       double sum = 0.;
-      for (unsigned int i = 0; i < e.size(); ++i) {
-        const double w = atol + rtol * std::max(std::abs(a[i]), std::abs(b[i]));
-        sum += (e[i] / w) * (e[i] / w);
-      }
+      if constexpr (is_distributed_la<VectorType>) {
+#ifdef DEAL_II_WITH_PETSC
+        // The owned entries, read from PETSc's local arrays.
+        const PetscScalar *pe, *pa, *pb, *pt = nullptr;
+        VecGetArrayRead(static_cast<const Vec &>(e), &pe);
+        VecGetArrayRead(static_cast<const Vec &>(a), &pa);
+        VecGetArrayRead(static_cast<const Vec &>(b), &pb);
+        if (local_atol) VecGetArrayRead(static_cast<const Vec &>(*local_atol), &pt);
+        sum = add_terms(
+            pe, pa, pb, [&](const std::size_t i) { return pt ? double(pt[i]) : atol; }, e.locally_owned_size());
+        if (local_atol) VecRestoreArrayRead(static_cast<const Vec &>(*local_atol), &pt);
+        VecRestoreArrayRead(static_cast<const Vec &>(b), &pb);
+        VecRestoreArrayRead(static_cast<const Vec &>(a), &pa);
+        VecRestoreArrayRead(static_cast<const Vec &>(e), &pe);
+        sum = MPI::sum_reduce(e.get_mpi_communicator(), sum);
+#endif
+      } else
+        sum = add_terms(
+            e, a, b, [&](const std::size_t i) { return local_atol ? double((*local_atol)[i]) : atol; }, e.size());
       return e.size() > 0 ? std::sqrt(sum / e.size()) : 0.;
     }
   } // namespace internal

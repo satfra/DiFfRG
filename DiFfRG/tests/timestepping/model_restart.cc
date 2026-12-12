@@ -131,6 +131,7 @@ template <template <typename...> typename Stepper> void run_switch(const std::st
 
 template <typename Assembler> using IDA = TimeStepperSUNDIALS_IDA<Assembler>;
 template <typename Assembler> using IDA_ABM = TimeStepperSUNDIALS_IDA_BoostABM<Assembler>;
+template <typename Assembler> using ESDIRK = TimeStepperESDIRK<Assembler>;
 
 TEST_CASE("A model's needs_restart restarts IDA at the discontinuity", "[timestepping][restart][sundials_ida]")
 {
@@ -141,4 +142,10 @@ TEST_CASE("A model's needs_restart restarts IDA and the Adams steps at the disco
           "[timestepping][restart][sundials_ida_boost][abm]")
 {
   run_switch<IDA_ABM>("test_model_restart_ida_abm");
+}
+
+TEST_CASE("A model's needs_restart restarts ESDIRK and its explicit side at the discontinuity",
+          "[timestepping][restart][esdirk]")
+{
+  run_switch<ESDIRK>("test_model_restart_esdirk");
 }

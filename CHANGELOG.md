@@ -189,8 +189,34 @@
   never set them. A `minimal_dt` above the first steps IDA takes makes the run fail at t=0 with `IDA_ERR_FAIL`:
   where m²(ρ) crosses zero near a grid node, IDA starts with steps around 1e-7. **Migration:** use a
   `minimal_dt` of 1e-8 or smaller; the tutorials and examples now do.
+- **Breaking:** `/timestepping/explicit/coupling_mode` (int) is replaced by `/timestepping/explicit/coupling`
+  (string), read by all hybrid steppers: `trailing` (was 0), `half_step_ahead` (was 1, the default) or `lookahead`
+  (was 2, IDA + ABM only). Unknown values throw instead of acting as 0, and so does the old key.
+  `TimeStepperSUNDIALS_IDA_BoostRK` implements only `trailing`, its default, and throws on anything else.
+  **Migration:** 0/1/2 → `"trailing"`/`"half_step_ahead"`/`"lookahead"`; with IDA + BoostRK delete the key.
+- The ABM stepper of the variables (`TimeStepperBoostABM` and the ABM hybrids) evaluates the variables' flow less
+  often after a start below its step size, i.e. after every model restart with error control, where the hybrids
+  restart at an eighth of the step. The Runge-Kutta start steps now double while their error is below 1/64. A
+  doubling now waits until the history still holds 8 points at the doubled size: before, the first doubling after
+  a start dropped the stepper back into its Runge-Kutta start for three steps, at 6 evaluations each instead of 2.
+  On model problems a restart costs 30-75 fewer evaluations of the flow.
 
 ### Added
+
+- `TimeStepperESDIRK`: adaptive ESDIRK methods for the FE part, chosen by `/timestepping/implicit/esdirk_method`:
+  `euler` (implicit Euler), `trbdf2` (TR-BDF2), `esdirk4` (the default, ESDIRK4(3)6L[2]SA of Kennedy & Carpenter)
+  and `esdirk5` (the implicit part of their ARK5(4)8L[2]SAb). As in IDA, each stage solves `m(u, du/dt) + R(u) = 0`
+  with `du/dt` read off the stage formula. Newton starts from an extrapolation of the last step's stages (keeping
+  the iterates off a nearby propagator pole), keeps its matrix across stages and steps, and stops on a
+  contraction-rate estimate. Variables are integrated by an explicit method with its own step size
+  (`/timestepping/explicit/method` = `abm`, `rk45` or `rk78`) and coupled as in the IDA hybrids
+  (`/timestepping/explicit/coupling` = `half_step_ahead` or `trailing`). Mesh adaptation, model restarts, MPI and
+  the model's per-dof absolute tolerances (`abs_tolerances`, re-read before every step) are supported. IDA remains
+  faster on stiff flows (ONfiniteT: 1.1-1.5x at the same accuracy, more at tight tolerances), since the stages of an
+  ESDIRK method are only second-order accurate and on stiff problems it falls short of its order. ESDIRK is more
+  robust at loose tolerances: on 16 perturbed ONfiniteT runs (start step, mesh adaptation) at rel_tol 1e-5 IDA fails
+  9, ESDIRK none. At `/timestepping/implicit/minimal_dt` a step is accepted whatever its error; after 10 such steps in
+  a row the run fails, as IDA does, instead of crawling on (unless `minimal_dt` = `maximal_dt` fixes the step).
 
 - Model traits `use_derivatives`, `use_hessians`, `use_diffusion_flux`: `static constexpr bool`
   members of `AbstractModel`, all true; a model declares one again with false to skip work it does not need.
@@ -331,21 +357,17 @@
   (`DiFfRG/python/DiFfRG/file_io/vtk.py`) is `None` when the file is absent rather than raising.
 - **Breaking:** `def::RhoSymmetricLinearExtrapolationBoundaries` is removed. **Migration:** use
   `def::FVDefaultBoundaries`, which it already was an alias of.
+- **Breaking:** `TimeStepperTRBDF2` and `TimeStepperImplicitEuler` are removed. **Migration:** use
+  `TimeStepperESDIRK` with `/timestepping/implicit/esdirk_method` = `"trbdf2"` or `"euler"`, or better the default
+  `"esdirk4"`. Results differ within the tolerance: TR-BDF2 now uses the embedded error estimate of Hosea & Shampine
+  instead of the one of Bank et al., implicit Euler solves `m(u, (u - u_n)/h) + R(u) = 0` instead of
+  `m(u) - m(u_n) + h R(u) = 0` (the same for a mass linear in `du/dt`), and frames are interpolated by cubic Hermite
+  polynomials instead of linearly. In the Jacobian diagnostics, `stepper_kind` 3 and 4 are gone (ESDIRK is 5), and
+  `stage` is the index of the implicit ESDIRK stage, from 1; `ImplicitTimestepperStage` is removed.
 
 
 ### Fixed
 
-- `TimeStepperTRBDF2` started each Newton iteration from the old solution, evaluated at the new RG scale. Where the
-  flux has a singularity close to the solution (a propagator pole in the broken phase of an O(N) flow), that guess lay
-  beyond it, so the residual was non-finite and the step was cut over and over. ONfiniteT (CG or KT, rel_tol 1e-7) did
-  not finish in 5 min; it now takes 0.33-0.45 s. The stages start from the extrapolated solution of the previous step,
-  Newton keeps its matrix across stages and steps (rescaled when the step size changes, reassembled when it converges
-  slowly) and stops on a contraction-rate estimate. As in IDA, each stage solves `m(u, du/dt) + R(u) = 0` with `du/dt`
-  read off the stage formula, so a step costs 3-4 residuals and no mass evaluations instead of ~14 residuals. A mass
-  that depends on `u` besides `du/dt` was integrated as `d/dt m(u, u)` before; it now enters as in IDA. Results agree
-  with the old stepper within its tolerance. The BDF2 stage no longer assembles a Jacobian of its own unless its
-  Newton iteration fails. TRBDF2 ignores `/timestepping/implicit/iterative_refinement` (its Newton iteration solves
-  with an approximate matrix anyway) and its step controller has no dead band.
 - The blocking `get(NT &dest, ...)` of `QuadratureIntegrator`, `QuadratureIntegrator_fT` and `IntegratorLat` on
   `GPU_exec` and `KokkosHost_exec` can be called from several threads on one instance (it locks; the cost is within
   noise). Concurrent calls used to share one result buffer and the hoisted-kernel and point tables, giving wrong
@@ -388,14 +410,13 @@
   2D KT app, 256² cells (263k potential DoFs), one thread for BLAS: raw potential alone 8.5 s -> 5.0 s on a new
   mesh and 0.73 s -> 0.16 s per output frame; EoM and raw potential together 16.8 s -> 5.1 s and 1.41 s -> 0.30 s.
 - `UMFPack` keeps its symbolic analysis (the fill-reducing ordering) while the pattern of nonzero matrix entries
-  stays the same and only refactorizes numerically; TRBDF2 on ONfiniteT is 2-5% faster.
+  stays the same and only refactorizes numerically; a TR-BDF2 run on ONfiniteT is 2-5% faster.
 - The timesteppers report the duration of every linear solve, also of a direct solver, which reports no iteration
   count; before, UMFPACK solves were not reported at all. Progress durations are fractional milliseconds (they were
   truncated to whole ones, so every sub-millisecond callback read 0).
 - Starting a flow at `t_start > 0` now works with every stepper. SUNDIALS IDA labelled the initial
   frame t = 0 and applied its t = 0 special cases (stuck detection, error-dof monitor) to
-  `t_start`; the IDA + BoostRK/ABM hybrids wrote no initial frame at all; TRBDF2 set the time to 0;
-  and ImplicitEuler/TRBDF2 anchored their output grid at 0 instead of `t_start`.
+  `t_start`; and the IDA + BoostRK/ABM hybrids wrote no initial frame at all.
 - The explicit steppers end exactly at `t_stop`: ExplicitEuler overshot by up to one step and
   returned the state of the step *before* the last one, BoostABM overshot whenever `t_stop - t_start`
   was not a multiple of `dt` (it now uses the largest equal step `<= dt`), and BoostRK's

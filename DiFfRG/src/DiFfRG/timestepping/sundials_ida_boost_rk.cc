@@ -56,6 +56,9 @@ namespace DiFfRG
     if (initial_data.block(1).size() == 0)
       throw std::runtime_error(
           "TimeStepperSUNDIALS_BoostRK::run: y contains no variables, use a different timestepper!");
+    if (config.get_string("/timestepping/explicit/coupling", "trailing") != "trailing")
+      throw std::invalid_argument("TimeStepperSUNDIALS_IDA_BoostRK: only /timestepping/explicit/coupling = trailing is "
+                                  "supported; TimeStepperSUNDIALS_IDA_BoostABM and TimeStepperESDIRK offer others.");
     // Start by setting up all needed matrices, i.e. jacobian, inverse of jacobian and the mass matrix (with two
     // sparsity patterns)
     SparseMatrixType spatial_jacobian;

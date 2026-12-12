@@ -56,8 +56,6 @@ namespace DiFfRG
     inline constexpr ProgressTopic implicit_residual{"res", "implicit"};
     inline constexpr ProgressTopic variables{"vars", {}};
     inline constexpr ProgressTopic jacobian{"jac", {}};
-    inline constexpr ProgressTopic trapezoidal_jacobian{"jac", "TR"};
-    inline constexpr ProgressTopic bdf2_jacobian{"jac", "BDF2"};
     inline constexpr ProgressTopic factorization{"fac", {}};
     inline constexpr ProgressTopic implicit_linear_solve{"lin", "implicit"};
     inline constexpr ProgressTopic output{"out", {}};

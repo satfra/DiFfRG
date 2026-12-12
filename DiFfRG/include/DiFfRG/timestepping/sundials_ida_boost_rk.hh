@@ -26,7 +26,7 @@ namespace DiFfRG
    * written at an output time are interpolated from the explicit steps.
    *
    * The Runge-Kutta steps adapt to /timestepping/explicit/abs_tol and rel_tol, starting from explicit/dt and capped at
-   * explicit/maximal_dt.
+   * explicit/maximal_dt. They trail IDA: /timestepping/explicit/coupling may only be `trailing`.
    *
    * Reads /timestepping/implicit and /timestepping/explicit, see abstract_timestepper.hh.
    *

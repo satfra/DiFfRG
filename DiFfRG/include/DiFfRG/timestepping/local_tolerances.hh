@@ -14,13 +14,15 @@
 namespace DiFfRG
 {
   /**
-   * @brief Per-dof absolute tolerances for SUNDIALS IDA, taken from AbstractAssembler::local_abs_tolerances.
+   * @brief Per-dof absolute tolerances for the implicit steppers, taken from AbstractAssembler::local_abs_tolerances.
    *
-   * IDA reads absolute tolerances only when it is (re)initialised. Model tolerances may depend on the state, so
+   * TimeStepperESDIRK re-reads them with init() before every step. IDA reads absolute tolerances only when it is
+   * (re)initialised. Model tolerances may depend on the state, so
    * the stepper asks refresh_needed() at every restart check, from IDADriver::solver_should_restart: when some
-   * dof's tolerance differs from the one IDA uses by more than the factor /timestepping/implicit/local_tolerance_refresh,
-   * in either direction, the new set is adopted and IDA restarts warm (it keeps the last step size). Models should give tolerances that vary smoothly with the state, or every sign change of a scale
-   * forces a restart.
+   * dof's tolerance differs from the one IDA uses by more than the factor
+   * /timestepping/implicit/local_tolerance_refresh, in either direction, the new set is adopted and IDA restarts warm
+   * (it keeps the last step size). Models should give tolerances that vary smoothly with the state, or every sign
+   * change of a scale forces a restart.
    */
   template <typename VectorType, typename SparseMatrixType, uint dim> class LocalAbsTolerances
   {

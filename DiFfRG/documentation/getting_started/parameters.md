@@ -124,17 +124,18 @@ Only used if `main` passes an `HAdaptivity` to the timestepper (see [Tutorial 7]
 
 ### `/timestepping/implicit`
 
-Read by IDA, implicit Euler, TR-BDF2 and the FE part of the IDA hybrids.
+Read by IDA, ESDIRK and the FE part of the IDA hybrids.
 
 | key | type | default | meaning |
 | --- | --- | --- | --- |
 | `abs_tol` | double | 1e-13 *(warns)* | Absolute local error tolerance. |
 | `rel_tol` | double | 1e-7 *(warns)* | Relative local error tolerance. |
 | `dt` | double | 1e-4 | Initial step. |
-| `minimal_dt` | double | 1e-14 | Smallest step; a stepper stuck below it aborts the run. |
+| `minimal_dt` | double | 1e-14 | Smallest step. IDA: a stepper stuck below it aborts the run; ESDIRK: steps of this size are accepted regardless of the error estimate and Newton convergence. |
 | `maximal_dt` | double | 1 | Largest step. |
 | `max_non_linear_iterations` | uint | 3 | Newton iterations per IDA step attempt. |
-| `iterative_refinement` | bool | true | Refine every `UMFPack` solve iteratively (not TR-BDF2). |
+| `iterative_refinement` | bool | true | Refine every `UMFPack` solve iteratively (not ESDIRK). |
+| `esdirk_method` | string | `esdirk4` | ESDIRK: `euler`, `trbdf2`, `esdirk4` or `esdirk5`. |
 | `local_tolerance_refresh` | double | 4 | For models with per-dof tolerances: IDA adopts new tolerances when one would be tighter or looser than the current one by more than this factor. |
 | `jacobian_diagnostics` | bool | false | Write `<run>_jacobian_diagnostics.csv`, see [Output](output.md#diagnostics). |
 
@@ -145,20 +146,21 @@ steps).
 
 ### `/timestepping/explicit`
 
-Read by the explicit steppers and the variable part of the IDA hybrids.
+Read by the explicit steppers and the variable part of the hybrids (IDA + Boost, ESDIRK).
 
 | key | type | default | meaning |
 | --- | --- | --- | --- |
-| `dt` | double | 0.01 *(warns)* | Fixed-step steppers: the step. BoostRK: the initial step. ABM: the largest step. |
-| `minimal_dt` | double | 1e-16 | Smallest step of the ABM error control. |
+| `dt` | double | 0.01 *(warns)* | Fixed-step steppers: the step. BoostRK and ESDIRK's `rk45`/`rk78`: the initial step. ABM: the largest step. |
+| `minimal_dt` | double | 1e-16 | Smallest step of the ABM error control (BoostABM, IDA + ABM, ESDIRK with `abm`). |
 | `maximal_dt` | double | 1e16 | Largest explicit step. |
 | `abs_tol` | double | 1e-3 *(warns)* | Absolute local error tolerance. |
 | `rel_tol` | double | 1e-3 *(warns)* | Relative local error tolerance. |
-| `error_control` | bool | true | ABM: adapt the step to the tolerances; `false` uses `dt` throughout. |
+| `error_control` | bool | true | ABM, ESDIRK: adapt the step to the tolerances; `false` uses `dt` throughout. |
 | `detect_stuck` | bool | true | BoostRK: abort when the step size collapses. |
-| `coupling_mode` | int | 1 | IDA + ABM hybrid: how IDA sees the variables, 0 lag, 1 stagger, 2 predict. |
+| `method` | string | `abm` | ESDIRK: explicit method for the variables, `abm`, `rk45` or `rk78`. |
+| `coupling` | string | `half_step_ahead` | Hybrids: how far the variables run ahead of the FE solution, `trailing`, `half_step_ahead` or `lookahead` (IDA + ABM only). IDA + RK only supports, and defaults to, `trailing`. |
 
-`TimeStepperSUNDIALS_IDA_BoostABM` throws unless `minimal_dt <= dt <= maximal_dt` in this section.
+Every stepper that reads this section throws unless `minimal_dt <= dt <= maximal_dt` in it.
 
 ### `/timestepping/snapshots`
 

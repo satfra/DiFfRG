@@ -43,7 +43,8 @@ template <typename Model, typename Discretization, typename Assembler, typename 
           bool adapt = false>
 bool run(std::string test_name, double expected_precision, const std::string &required_diagnostic_table = {},
          const double expected_stepper_kind = std::numeric_limits<double>::quiet_NaN(),
-         const std::vector<double> &required_stages = {}, const bool jacobian_diagnostics = true)
+         const std::vector<double> &required_stages = {}, const bool jacobian_diagnostics = true,
+         const std::string &esdirk_method = "esdirk4")
 {
   using namespace dealii;
   using namespace DiFfRG;
@@ -53,8 +54,8 @@ bool run(std::string test_name, double expected_precision, const std::string &re
   p_prm.initial_x1[0] = 1.;
   p_prm.initial_x2[0] = 0.5;
 
-  // ImplicitEuler and TRBDF2 control their step by a local error estimate, so the IDA-tight tolerances below would
-  // pin them to minimal_dt; give them tolerances that match the precision the test checks.
+  // ESDIRK controls its step by a local error estimate, so the IDA-tight tolerances below would pin it to minimal_dt;
+  // give it tolerances that match the precision the test checks.
   constexpr bool own_error_control = requires { &TimeStepper::get_error; };
   const double implicit_rel_tol = own_error_control ? expected_precision / 100. : 1e-12;
   const double implicit_abs_tol = own_error_control ? implicit_rel_tol * 1e-3 : 1e-16;
@@ -100,6 +101,7 @@ bool run(std::string test_name, double expected_precision, const std::string &re
            {"maximal_dt", 1e-1},
            {"abs_tol", implicit_abs_tol},
            {"rel_tol", implicit_rel_tol},
+           {"esdirk_method", esdirk_method},
            {"jacobian_diagnostics", jacobian_diagnostics}}}}},
        {"output", {{"verbosity", 0}, {"vtk", false}}}});
 
@@ -233,16 +235,15 @@ bool run(std::string test_name, double expected_precision, const std::string &re
         previous_build_id = values[build_id_index];
         observed_stages.insert(static_cast<unsigned int>(values[stage_index]));
 
-        if (expected_stepper_kind == static_cast<double>(ImplicitTimestepperKind::implicit_euler)) {
+        if (expected_stepper_kind == static_cast<double>(ImplicitTimestepperKind::esdirk)) {
+          // All stages share the Newton matrix dm/du' + gamma h (dm/du + dR/du).
+          const double gamma = esdirk_method == "euler"     ? 1.
+                               : esdirk_method == "trbdf2"  ? 1. - std::sqrt(0.5)
+                               : esdirk_method == "esdirk4" ? 0.25
+                                                            : 2. / 9.;
           valid &= values[alpha_index] == 1.;
-          valid &= values[beta_index] == 1.;
-          valid &= is_close(values[residual_weight_index], values[current_h_index], 1.e-12);
-        } else if (expected_stepper_kind == static_cast<double>(ImplicitTimestepperKind::trbdf2)) {
-          // Both stages share the Newton matrix dm/du' + (gamma / 2) h (dm/du + dR/du).
-          const double gamma = 2. - std::sqrt(2.);
-          valid &= values[alpha_index] == 1.;
-          valid &= is_close(values[beta_index] / values[current_h_index], gamma / 2., 1.e-5);
-          valid &= is_close(values[residual_weight_index] / values[current_h_index], gamma / 2., 1.e-5);
+          valid &= is_close(values[beta_index] / values[current_h_index], gamma, 1.e-5);
+          valid &= is_close(values[residual_weight_index] / values[current_h_index], gamma, 1.e-5);
         }
       } while (std::getline(table, data_line));
 

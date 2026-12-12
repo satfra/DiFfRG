@@ -62,8 +62,8 @@
  *    "AbstractTimestepper" evolves the system in RG time. The recommended default is the
  *    differential-algebraic \ref DiFfRG::TimeStepperSUNDIALS_IDA "TimeStepperSUNDIALS_IDA";
  *    explicit (Euler, Runge-Kutta, Adams-Bashforth-Moulton) and further implicit
- *    (\ref DiFfRG::TimeStepperImplicitEuler "implicit Euler",
- *    \ref DiFfRG::TimeStepperTRBDF2 "TRBDF2") steppers are also provided. The solution is
+ *    (\ref DiFfRG::TimeStepperESDIRK "ESDIRK": implicit Euler, TR-BDF2, 4th and 5th order)
+ *    steppers are also provided. The solution is
  *    held in \ref DiFfRG::AbstractFlowingVariables "AbstractFlowingVariables"
  *    (\ref DiFfRG::FE::FlowingVariables "FE::FlowingVariables"). Implicit steppers solve their
  *    linear systems through an \ref DiFfRG::AbstractLinearSolver "AbstractLinearSolver", e.g.
