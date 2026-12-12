@@ -621,6 +621,60 @@ namespace DiFfRG
           return reconstruct_readout_solution(Iterator(cell), solution, x);
         }
 
+        /** Evaluate the same continuous field as the EoM search at the postprocessed point.
+         * An accepted polynomial supplies its values and derivatives; otherwise use the current Q1 search field.
+         * This does not change the limited reconstruction used by the transport scheme or explicit extractor points.
+         */
+        ReadoutSolution evaluate_eom_at(const EoMResult<dim, NumberType> &result,
+                                       [[maybe_unused]] const typename Base::CellIterator &cell,
+                                       const VectorType &solution) const
+        {
+          if (!result.local_fit) {
+            const auto state = reconstruct_eom_state(solution);
+            const auto search_cell =
+                dealii::GridTools::find_active_cell_around_point(mapping, *state.dof_handler, result.point).first;
+            const auto unit = mapping.transform_real_to_unit_cell(search_cell, result.point);
+            dealii::FEValues<dim> evaluator(mapping, state.dof_handler->get_fe(), unit,
+                                           dealii::update_values | dealii::update_gradients | dealii::update_hessians);
+            evaluator.reinit(search_cell);
+            std::vector<dealii::Vector<NumberType>> values(1, dealii::Vector<NumberType>(n_components));
+            std::vector<std::vector<dealii::Tensor<1, dim, NumberType>>> gradients(
+                1, std::vector<dealii::Tensor<1, dim, NumberType>>(n_components));
+            std::vector<std::vector<dealii::Tensor<2, dim, NumberType>>> hessians(
+                1, std::vector<dealii::Tensor<2, dim, NumberType>>(n_components));
+            evaluator.get_function_values(state.values, values);
+            evaluator.get_function_gradients(state.values, gradients);
+            evaluator.get_function_hessians(state.values, hessians);
+            ReadoutSolution evaluation;
+            for (uint c = 0; c < n_components; ++c) {
+              evaluation.values[c] = values[0][c];
+              evaluation.gradients[c] = gradients[0][c];
+              evaluation.hessians[c] = hessians[0][c];
+            }
+            return evaluation;
+          }
+          const auto values = result.local_fit->template value<NumberType>(result.point);
+          const auto gradients = result.local_fit->gradient(result.point);
+          const auto hessians = result.local_fit->hessian(result.point);
+          ReadoutSolution evaluation;
+          for (uint c = 0; c < n_components; ++c) {
+            evaluation.values[c] = values[c];
+            for (uint d = 0; d < dim; ++d) {
+              evaluation.gradients[c][d] = gradients[c][d];
+              for (uint e = 0; e < dim; ++e)
+                evaluation.hessians[c][d][e] = hessians[c][d][e];
+            }
+          }
+          return evaluation;
+        }
+
+        /// Compatibility hook for callers that request an EoM-based readout directly.
+        ReadoutSolution evaluate_readout_at(const EoMResult<dim, NumberType> &result,
+                                           const typename Base::CellIterator &cell, const VectorType &solution) const
+        {
+          return evaluate_eom_at(result, cell, solution);
+        }
+
         /// The named tuple the model's extract() and readouts see (internal::AssemblerCore interface).
         template <typename Evaluation, typename Extractors_>
         static auto solution_tie(const Evaluation &e, const Extractors_ &extractors, const VariablesVector &variables)

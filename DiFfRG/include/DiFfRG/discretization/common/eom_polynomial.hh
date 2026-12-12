@@ -66,6 +66,22 @@ namespace DiFfRG
       return out;
     }
 
+    /// Second derivatives of each state component, in the unscaled coordinates.
+    std::vector<dealii::Tensor<2, dim>> hessian(const dealii::Point<dim> &point) const
+    {
+      const auto &basis = internal::eom_polynomial_basis<dim>(requested_order);
+      const auto p = scaled_point(point);
+      std::vector<dealii::Tensor<2, dim>> out(coefficients.size());
+      for (unsigned int c = 0; c < coefficients.size(); ++c)
+        for (unsigned int k = 0; k < basis_indices[c].size(); ++k) {
+          const auto derivative = basis.compute_grad_grad(basis_indices[c][k], p);
+          for (unsigned int d = 0; d < dim; ++d)
+            for (unsigned int e = 0; e < dim; ++e)
+              out[c][d][e] += coefficients[c][k] * derivative[d][e] / (scale[d] * scale[e]);
+        }
+      return out;
+    }
+
     /// Jacobian of the first dim state components; this is not the Jacobian of source-modified Model::EoM.
     dealii::Tensor<2, dim> state_jacobian(const dealii::Point<dim> &point) const
     {

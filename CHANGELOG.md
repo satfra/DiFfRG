@@ -4,6 +4,10 @@
 
 ### Changed
 
+- FV extractors and readouts at an EoM now evaluate the same continuous Q1 field or accepted polynomial patch
+  as the minimum search, including derivatives at the postprocessed point. Explicit model extractor points
+  away from the EoM retain their native reconstruction; FE evaluation and the FV transport reconstruction are unchanged.
+
 - The pre-built CUDA dependency bundle is built for sm_70 (Volta) instead of sm_75, so it also runs on V100s.
   This only affects the bundle's own Kokkos and deal.II kernels; DiFfRG and applications are still compiled for
   the GPU in use via `DiFfRG_CUDA_ARCH`. The installer offers Volta, which needs a CUDA 12 toolkit (CUDA 13

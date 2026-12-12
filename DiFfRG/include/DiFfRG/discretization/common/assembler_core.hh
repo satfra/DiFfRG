@@ -91,6 +91,9 @@ namespace DiFfRG
      *  - `solution_tie(evaluation, extractors, variables)`: the named tuple the model's extract() and readouts see.
      *
      * They may shadow
+     *  - `evaluate_eom_at(result, cell, solution)`: shared EoM-based extraction and readout evaluation, including
+     *    during evolution; defaults to evaluate_readout_at(), whose default is native evaluate_at();
+     *  - `evaluate_readout_at(result, cell, solution)`: compatibility hook for native point evaluation;
      *  - `prepare_point_evaluation(solution)`, called before any evaluate_at() of extract() and readouts() (LDG
      *    builds its levels there);
      *  - `extractor_sample(solution)`, the SolutionSample handed to a model's extractor_point;
@@ -301,21 +304,21 @@ namespace DiFfRG
       void extract(Extractors &data, const VectorType &solution, const VariablesVector &variables, bool search_EoM,
                    bool set_EoM, bool postprocess) const
       {
-        auto EoM = this->EoM;
+        EoMResult<dim, NumberType> result;
+        result.point = result.search_point = this->EoM;
         auto cell = EoM_cell;
         if (search_EoM || cell == no_cell()) {
-          const auto result = locate_EoM(cell, solution, model_EoM(variables), [&](const auto &p, const auto &values) {
+          result = locate_EoM(cell, solution, model_EoM(variables), [&](const auto &p, const auto &values) {
             return postprocess ? model.EoM_postprocess(p, values) : p;
           });
-          EoM = result.point;
         }
         if (set_EoM) {
-          this->EoM = EoM;
+          this->EoM = result.point;
           EoM_cell = cell;
         }
         derived().prepare_point_evaluation(solution);
-        const auto [x, x_cell] = resolve_extractor_point(EoM, cell, solution);
-        const auto e = derived().evaluate_at(x, x_cell, solution);
+        const auto [x, x_cell] = resolve_extractor_point(result.point, cell, solution);
+        const auto e = evaluate_extractor_at(result, x, x_cell, solution);
         model.extract(data, x, derived().solution_tie(e, nothing, variables));
       }
 
@@ -455,6 +458,29 @@ namespace DiFfRG
           return {EoM_point, EoM_point_cell};
       }
 
+      /// Default output evaluation; FV can reuse the local fit selected by the EoM
+      /// search.
+      auto evaluate_readout_at(const EoMResult<dim, NumberType> &result, const CellIterator &cell,
+                               const VectorType &solution) const
+      {
+        return derived().evaluate_at(result.point, cell, solution);
+      }
+
+      /// The field used by the EoM search. FE retains its native evaluation (including shape data for Jacobians).
+      auto evaluate_eom_at(const EoMResult<dim, NumberType> &result, const CellIterator &cell,
+                           const VectorType &solution) const
+      {
+        return derived().evaluate_readout_at(result, cell, solution);
+      }
+
+      /// An explicit model extractor point away from the EoM retains its native reconstruction.
+      auto evaluate_extractor_at(const EoMResult<dim, NumberType> &result, const Point<dim> &point,
+                                 const CellIterator &cell, const VectorType &solution) const
+      {
+        if (point == result.point) return derived().evaluate_eom_at(result, cell, solution);
+        return derived().evaluate_at(point, cell, solution);
+      }
+
       /// One readout per EoM registered by the model.
       void readouts(OutputFrame<dim, VectorType> &data_out, const VectorType &solution,
                     const VariablesVector &variables) const
@@ -477,7 +503,7 @@ namespace DiFfRG
               return this->model.EoM_postprocess(p, values);
             });
             const auto EoM = EoM_result.point;
-            const auto readout_solution = this->derived().evaluate_at(EoM, cell, solution);
+            const auto readout_solution = this->derived().evaluate_eom_at(EoM_result, cell, solution);
 
             // The readout is always at this readout's EoM. The extractors may not be: a model that defines
             // extractor_point reads them elsewhere, and dt_variables must see the same values here as it does
@@ -485,7 +511,7 @@ namespace DiFfRG
             Extractors extracted{};
             if constexpr (Components::count_extractors() > 0) {
               const auto [x, x_cell] = this->resolve_extractor_point(EoM, cell, solution);
-              const auto e = this->derived().evaluate_at(x, x_cell, solution);
+              const auto e = this->evaluate_extractor_at(EoM_result, x, x_cell, solution);
               this->model.extract(extracted, x, this->derived().solution_tie(e, this->nothing, variables));
             }
             outputter(data_out, EoM,
@@ -508,9 +534,10 @@ namespace DiFfRG
       {
         constexpr uint n_extr = Components::count_extractors();
         constexpr uint n_fe = Components::count_fe_functions();
-        EoM = locate_EoM(EoM_cell, solution, model_EoM(variables), [&](const auto &p, const auto &values) {
-                return model.EoM_postprocess(p, values);
-              }).point;
+        const auto result = locate_EoM(EoM_cell, solution, model_EoM(variables), [&](const auto &p, const auto &values) {
+          return model.EoM_postprocess(p, values);
+        });
+        EoM = result.point;
         derived().prepare_point_evaluation(solution);
 
         // The extractor jacobian couples to the dofs of the cell the extractors are actually evaluated in, which is
@@ -520,7 +547,7 @@ namespace DiFfRG
         const bool new_cell = MPI::any_of(discretization.get_communicator(), old_extractor_cell != cell);
         old_extractor_cell = cell;
 
-        const auto e = derived().evaluate_at(x, cell, solution);
+        const auto e = evaluate_extractor_at(result, x, cell, solution);
         const auto solution_tuple = derived().solution_tie(e, nothing, variables);
         model.extract(data, x, solution_tuple);
 
