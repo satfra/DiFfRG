@@ -197,10 +197,12 @@ namespace DiFfRG
               const auto sides = KurganovTadmor::internal::make_model_boundary_reconstruction_side_stencils(
                   boundary, materialize_stencil(face.minus), face.center, model);
               face.state.reconstruction = KurganovTadmor::internal::compute_interior_face_reconstruction_state<
-                  ActiveReconstructor, Model::use_diffusion_flux>(sides.first, sides.second, face.center);
+                  ActiveReconstructor, Model::use_diffusion_flux>(sides.first, sides.second, face.center, &model,
+                                                                  face.minus_face_index);
             } else {
               face.state.reconstruction = KurganovTadmor::internal::compute_interior_face_reconstruction_state<
-                  ActiveReconstructor, Model::use_diffusion_flux>(face.minus, face.plus, face.center);
+                  ActiveReconstructor, Model::use_diffusion_flux>(face.minus, face.plus, face.center, &model,
+                                                                  face.minus_face_index, face.plus_face_index);
             }
             face.state.reconstruction_valid = true;
           }

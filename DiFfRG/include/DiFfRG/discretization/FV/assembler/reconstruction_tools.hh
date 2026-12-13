@@ -187,9 +187,12 @@ namespace DiFfRG
         /// third derivatives, which only the diffusion flux reads) stay zero.
         template <def::HasReconstructor Reconstructor, bool with_diffusion = true, typename Stencil,
                   typename DiffusionReconstructor = def::CorrectedWeightedLeastSquaresDiffusionReconstructor<
-                      Stencil::dimension, typename Stencil::scalar_type>>
+                      Stencil::dimension, typename Stencil::scalar_type>, typename Model = void>
         auto compute_interior_face_reconstruction_state(const Stencil &minus_stencil, const Stencil &plus_stencil,
-                                                        const dealii::Point<Stencil::dimension> &x_q)
+                                                        const dealii::Point<Stencil::dimension> &x_q,
+                                                        const Model *model = nullptr,
+                                                        const unsigned int minus_face = dealii::numbers::invalid_unsigned_int,
+                                                        const unsigned int plus_face = dealii::numbers::invalid_unsigned_int)
         {
           constexpr int dim = Stencil::dimension;
           constexpr size_t n_components = Stencil::components;
@@ -197,8 +200,15 @@ namespace DiFfRG
           FaceReconstructionState<dim, NumberType, n_components> state{};
           state.center_grad_minus = Reconstructor::template compute_gradient<n_components>(minus_stencil);
           state.center_grad_plus = Reconstructor::template compute_gradient<n_components>(plus_stencil);
-          state.face_grad_minus = Reconstructor::template compute_gradient_at_point<n_components>(minus_stencil, x_q);
-          state.face_grad_plus = Reconstructor::template compute_gradient_at_point<n_components>(plus_stencil, x_q);
+          // Only physical cells have a local face index. Ghosts retain the point reconstruction.
+          const auto gradient = [&](const Stencil &side, const unsigned int face) {
+            if constexpr (requires { Reconstructor::compute_face_gradient(side, face, *model); })
+              if (model && face != dealii::numbers::invalid_unsigned_int)
+                return Reconstructor::compute_face_gradient(side, face, *model);
+            return Reconstructor::template compute_gradient_at_point<n_components>(side, x_q);
+          };
+          state.face_grad_minus = gradient(minus_stencil, minus_face);
+          state.face_grad_plus = gradient(plus_stencil, plus_face);
           state.u_minus = reconstruct_u(minus_stencil.values(), minus_stencil.center(), x_q, state.center_grad_minus);
           state.u_plus = reconstruct_u(plus_stencil.values(), plus_stencil.center(), x_q, state.center_grad_plus);
           if constexpr (!with_diffusion) return state;

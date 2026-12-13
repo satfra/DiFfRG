@@ -1310,6 +1310,17 @@ namespace DiFfRG
             for (auto &derivatives : diffusion_deriv)
               derivatives.resize(n_from);
 
+          const auto face_gradient_derivative = [&](const auto &side, const unsigned int face) -> GradientType {
+            if constexpr (requires { JacobianReconstructor::compute_face_gradient(side, face, model); }) {
+              const auto gradient = JacobianReconstructor::compute_face_gradient(side, face, model);
+              GradientType result{};
+              for (unsigned int c = 0; c < n_components; ++c)
+                for (unsigned int axis = 0; axis < dim; ++axis)
+                  result[c][axis] = autodiff::derivative(gradient[c][axis]);
+              return result;
+            } else
+              return JacobianReconstructor::template compute_gradient_at_point_derivative<n_components>(side, x_q);
+          };
           const auto &cell_stencil = d.minus;
           if (!d.plus.is_boundary_ghost) {
             const auto &ncell_stencil = d.plus;
@@ -1323,13 +1334,11 @@ namespace DiFfRG
               reconstructed_deriv[0][j].u =
                   internal::reconstruct_u_derivative<JacobianReconstructor>(cell_stencil_tagged, x_q);
               reconstructed_deriv[0][j].grad =
-                  JacobianReconstructor::template compute_gradient_at_point_derivative<n_components>(
-                      cell_stencil_tagged, x_q);
+                  face_gradient_derivative(cell_stencil_tagged, d.minus_face_index);
               reconstructed_deriv[1][j].u =
                   internal::reconstruct_u_derivative<JacobianReconstructor>(ncell_stencil_tagged, x_q);
               reconstructed_deriv[1][j].grad =
-                  JacobianReconstructor::template compute_gradient_at_point_derivative<n_components>(
-                      ncell_stencil_tagged, x_q);
+                  face_gradient_derivative(ncell_stencil_tagged, d.plus_face_index);
 
               if constexpr (Model::use_diffusion_flux && dim == 1) {
                 const auto third_derivative_stencil_ad =
@@ -1366,8 +1375,7 @@ namespace DiFfRG
               reconstructed_deriv[1][j].u =
                   internal::reconstruct_u_derivative<JacobianReconstructor>(ghost_stencil_ad, x_q);
               reconstructed_deriv[0][j].grad =
-                  JacobianReconstructor::template compute_gradient_at_point_derivative<n_components>(
-                      physical_stencil_ad, x_q);
+                  face_gradient_derivative(physical_stencil_ad, d.minus_face_index);
               reconstructed_deriv[1][j].grad =
                   JacobianReconstructor::template compute_gradient_at_point_derivative<n_components>(ghost_stencil_ad,
                                                                                                      x_q);
