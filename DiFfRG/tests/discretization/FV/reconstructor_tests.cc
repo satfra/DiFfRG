@@ -90,26 +90,26 @@ TEST_CASE("TVD gradient at point in 1D on a monotone stencil", "[FV][reconstruct
   const Point<dim> x_center(1.0);
   const std::array<NumberType, n_components> u_center = {2.0};
   const std::array<Point<dim>, n_faces> x_n = {Point<dim>(0.0), Point<dim>(2.0)};
-  const std::array<std::array<NumberType, n_components>, n_faces> u_n = {{{1.0}, {3.0}}};
+  const std::array<std::array<NumberType, n_components>, n_faces> u_n = {{{1.0}, {5.0}}};
 
-  SECTION("Returns the forward slope")
+  SECTION("Returns the cell slope above the centre")
   {
     const Point<dim> x_q(1.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
         DiFfRG::FV::CellStencilData<dim, NumberType, n_components>{
             .cell = {.x = x_center, .u = u_center}, .neighbor_x = x_n, .neighbor_u = u_n},
         x_q);
-    CHECK(u_grad[0][0] == Catch::Approx((u_n[1][0] - u_center[0]) / (x_n[1][0] - x_center[0])));
+    CHECK(u_grad[0][0] == Catch::Approx(1.0));
   }
 
-  SECTION("Returns the backward slope")
+  SECTION("Returns the cell slope below the centre")
   {
     const Point<dim> x_q(0.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
         DiFfRG::FV::CellStencilData<dim, NumberType, n_components>{
             .cell = {.x = x_center, .u = u_center}, .neighbor_x = x_n, .neighbor_u = u_n},
         x_q);
-    CHECK(u_grad[0][0] == Catch::Approx((u_center[0] - u_n[0][0]) / (x_center[0] - x_n[0][0])));
+    CHECK(u_grad[0][0] == Catch::Approx(1.0));
   }
 }
 
@@ -125,24 +125,35 @@ TEST_CASE("TVD gradient at point in 1D on a cusp", "[FV][reconstructor]")
   const std::array<Point<dim>, n_faces> x_n = {Point<dim>(0.0), Point<dim>(2.0)};
   const std::array<std::array<NumberType, n_components>, n_faces> u_n = {{{1.0}, {3.0}}};
 
-  SECTION("Returns the forward slope")
+  SECTION("Clips the gradient on the upper side")
   {
     const Point<dim> x_q(1.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
         DiFfRG::FV::CellStencilData<dim, NumberType, n_components>{
             .cell = {.x = x_center, .u = u_center}, .neighbor_x = x_n, .neighbor_u = u_n},
         x_q);
-    CHECK(u_grad[0][0] == Catch::Approx((u_n[1][0] - u_center[0]) / (x_n[1][0] - x_center[0])));
+    CHECK(u_grad[0][0] == Catch::Approx(0.0));
   }
 
-  SECTION("Returns the backward slope")
+  SECTION("Clips the gradient on the lower side")
   {
     const Point<dim> x_q(0.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
         DiFfRG::FV::CellStencilData<dim, NumberType, n_components>{
             .cell = {.x = x_center, .u = u_center}, .neighbor_x = x_n, .neighbor_u = u_n},
         x_q);
-    CHECK(u_grad[0][0] == Catch::Approx((u_center[0] - u_n[0][0]) / (x_center[0] - x_n[0][0])));
+    CHECK(u_grad[0][0] == Catch::Approx(0.0));
+  }
+  SECTION("The point-gradient derivative follows the clipped slope")
+  {
+    using AD = autodiff::Real<1, NumberType>;
+    std::array<AD, 1> center = {AD(0.0)};
+    autodiff::seed(center[0]);
+    const DiFfRG::FV::CellStencilData<1, AD, 1> stencil{
+        .cell = {.x = x_center, .u = center}, .neighbor_x = x_n,
+        .neighbor_u = {{{AD(1.0)}, {AD(3.0)}}}};
+    const auto derivative = Reconstructor::compute_gradient_at_point_derivative<1>(stencil, Point<1>(1.5));
+    CHECK(derivative[0][0] == Catch::Approx(0.0));
   }
 }
 
@@ -213,7 +224,7 @@ TEST_CASE("TVD gradient at point in 1D, two components", "[FV][reconstructor]")
   const std::array<Point<dim>, n_faces> x_n = {Point<dim>(0.0), Point<dim>(2.0)};
   const std::array<std::array<NumberType, n_components>, n_faces> u_n = {{{1.0, 4.0}, {3.0, 6.0}}};
 
-  SECTION("Returns the forward slope for both components")
+  SECTION("Returns the cell slopes above the centre")
   {
     const Point<dim> x_q(1.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
@@ -225,7 +236,7 @@ TEST_CASE("TVD gradient at point in 1D, two components", "[FV][reconstructor]")
     CHECK(u_grad[1][0] == Catch::Approx((u_n[1][1] - u_center[1]) / (x_n[1][0] - x_center[0])));
   }
 
-  SECTION("Returns the backward slope for both components")
+  SECTION("Returns the cell slopes below the centre")
   {
     const Point<dim> x_q(0.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
@@ -303,7 +314,7 @@ TEST_CASE("TVD gradient at point in 2D, one component", "[FV][reconstructor]")
                                                Point<dim>(1.0, 2.0)};
   const std::array<std::array<NumberType, n_components>, n_faces> u_n = {{{1.0}, {3.0}, {0.0}, {4.0}}};
 
-  SECTION("Returns the forward x slope and the backward y slope")
+  SECTION("Returns the cell slopes at (1.5, 0.5)")
   {
     const Point<dim> x_q(1.5, 0.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
@@ -315,7 +326,7 @@ TEST_CASE("TVD gradient at point in 2D, one component", "[FV][reconstructor]")
     CHECK(u_grad[0][1] == Catch::Approx((u_center[0] - u_n[2][0]) / (x_center[1] - x_n[2][1])));
   }
 
-  SECTION("Returns the backward x slope and the forward y slope")
+  SECTION("Returns the cell slopes at (0.5, 1.5)")
   {
     const Point<dim> x_q(0.5, 1.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
@@ -327,7 +338,7 @@ TEST_CASE("TVD gradient at point in 2D, one component", "[FV][reconstructor]")
     CHECK(u_grad[0][1] == Catch::Approx((u_n[3][0] - u_center[0]) / (x_n[3][1] - x_center[1])));
   }
 
-  SECTION("Returns the backward x slope and the backward y slope")
+  SECTION("Returns the cell slopes at (0.5, 0.5)")
   {
     const Point<dim> x_q(0.5, 0.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
@@ -337,7 +348,7 @@ TEST_CASE("TVD gradient at point in 2D, one component", "[FV][reconstructor]")
     CHECK(u_grad[0][0] == Catch::Approx((u_center[0] - u_n[0][0]) / (x_center[0] - x_n[0][0])));
     CHECK(u_grad[0][1] == Catch::Approx((u_center[0] - u_n[2][0]) / (x_center[1] - x_n[2][1])));
   }
-  SECTION("Returns the forward x slope and the forward y slope")
+  SECTION("Returns the cell slopes at (1.5, 1.5)")
   {
     const Point<dim> x_q(1.5, 1.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
@@ -412,7 +423,7 @@ TEST_CASE("TVD gradient at point in 2D, two components", "[FV][reconstructor]")
   const std::array<std::array<NumberType, n_components>, n_faces> u_n = {
       {{1.0, 4.0}, {3.0, 6.0}, {0.0, 3.0}, {4.0, 7.0}}};
 
-  SECTION("Returns the forward x slope and the backward y slope for both components")
+  SECTION("Returns both components' cell slopes at (1.5, 0.5)")
   {
     const Point<dim> x_q(1.5, 0.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
@@ -426,7 +437,7 @@ TEST_CASE("TVD gradient at point in 2D, two components", "[FV][reconstructor]")
     CHECK(u_grad[1][1] == Catch::Approx((u_center[1] - u_n[2][1]) / (x_center[1] - x_n[2][1])));
   }
 
-  SECTION("Returns the backward x slope and the forward y slope for both components")
+  SECTION("Returns both components' cell slopes at (0.5, 1.5)")
   {
     const Point<dim> x_q(0.5, 1.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
@@ -440,7 +451,7 @@ TEST_CASE("TVD gradient at point in 2D, two components", "[FV][reconstructor]")
     CHECK(u_grad[1][1] == Catch::Approx((u_n[3][1] - u_center[1]) / (x_n[3][1] - x_center[1])));
   }
 
-  SECTION("Returns the backward x slope and the backward y slope for both components")
+  SECTION("Returns both components' cell slopes at (0.5, 0.5)")
   {
     const Point<dim> x_q(0.5, 0.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(
@@ -454,7 +465,7 @@ TEST_CASE("TVD gradient at point in 2D, two components", "[FV][reconstructor]")
     CHECK(u_grad[1][1] == Catch::Approx((u_center[1] - u_n[2][1]) / (x_center[1] - x_n[2][1])));
   }
 
-  SECTION("Returns the forward x slope and the forward y slope for both components")
+  SECTION("Returns both components' cell slopes at (1.5, 1.5)")
   {
     const Point<dim> x_q(1.5, 1.5);
     const auto u_grad = Reconstructor::compute_gradient_at_point<n_components>(

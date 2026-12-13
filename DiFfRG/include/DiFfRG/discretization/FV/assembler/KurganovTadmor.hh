@@ -402,10 +402,9 @@ namespace DiFfRG
        * In 1D, \f$D\f$ may also read third derivatives, from the divided difference of the four cell averages around
        * the face (zero with FirstOrderReconstructor).
        *
-       * **Gradients the model sees.** At a face, \f$F\f$ sees the gradient of \f$u_K\f$ there: in the normal direction
-       * the unlimited one-sided slope towards the face, in the other directions the limited slope. The source sees
-       * \f$\bar u_K\f$ and, per direction, the limited slope at the cell centre (up to rounding) and the unlimited
-       * one-sided slope towards a quadrature point off the centre. A model with
+       * **Gradients the model sees.** With TVDReconstructor, the face flux and source see the same limited
+       * cell slope used to reconstruct values, in every direction and at every evaluation point. The source
+       * values remain the cell averages. The separate diffusion flux retains its corrected least-squares gradients.
        * The source also gets "fe_hessians" (unless the model sets `use_hessians = false`): the diagonal second
        * derivatives from three cell averages per direction, unlimited, no mixed derivatives.
        *
@@ -430,7 +429,7 @@ namespace DiFfRG
        * ### Parameters
        * | Key                                          | Type | Default             | Meaning |
        * |----------------------------------------------|------|---------------------|---------|
-       * | `/discretization/overintegration`            | uint | 0                   | QGauss(1 + overintegration) points per direction for mass and source. Each point sees the cell average and the one-sided gradient towards it, so this changes the scheme rather than refining it. |
+       * | `/discretization/overintegration`            | uint | 0                   | QGauss(1 + overintegration) points per direction for mass and source. Each point sees the cell average and, with TVDReconstructor, the same limited cell gradient. |
        * | `/discretization/batched/max_stacked_points` | uint | 16 MiB / point size | points per automatic-differentiation evaluation of the jacobian |
        * | `/discretization/diagnose_flux_conditioning` | bool | false               | on the first residual, warn if a diffusion flux is dominated by a gradient-independent constant, which loses digits in the face differences |
        *
@@ -919,9 +918,8 @@ namespace DiFfRG
         /**
          * @brief The "fe_derivatives" slot of the source tuple, i.e. the gradient model.source() sees at x_q.
          *
-         * The same reconstruction the readout path and the face fluxes use. At the default single
-         * quadrature point -- the cell centre -- compute_gradient_at_point falls through to the limiter, so
-         * this is the scheme's own limited slope; with overintegration it becomes one-sided towards x_q.
+         * The same reconstruction the readout path and the face fluxes use. With TVDReconstructor this
+         * is the limited cell slope, independent of x_q, also when overintegration is enabled.
          *
          * Boundary cells need no special case: the stencil's neighbour slot across a physical boundary face
          * already holds the model's ghost value (see MeshReconstruction::fill_cell_stencil).

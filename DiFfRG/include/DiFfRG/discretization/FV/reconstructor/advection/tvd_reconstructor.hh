@@ -33,10 +33,10 @@ namespace DiFfRG
      * \f$(g_K)_d\f$ = Limiter::slope_limit(a, b).
      * The reconstruction is total variation diminishing (TVD) for a TVD limiter (all but CentralLimiter).
      *
-     * The gradient handed to the model at a point \f$x\f$ (compute_gradient_at_point) is, per direction, \f$a\f$ if
-     * \f$x\f$ lies below the centre, \f$b\f$ if above, and the limited slope if level with it (up to rounding). At a
-     * face this is the unlimited one-sided slope across the face in the normal direction, and the limited slope in
-     * the others.
+     * The gradient handed to the model at any point (compute_gradient_at_point) is the same limited cell
+     * slope used by the affine reconstruction. All directions are limited, including the face-normal direction;
+     * the gradient is constant within each cell. Its automatic derivative follows the same limiter branches.
+     * This is componentwise limiting, not a coupled tensor limiter or a positivity guarantee.
      *
      * Third derivatives (1D) are the divided difference of four cell averages.
      *
@@ -105,31 +105,9 @@ namespace DiFfRG
 
       template <int n_components, typename Stencil>
       static GradientType<dim, NumberType, n_components> compute_gradient_at_point(const Stencil &stencil,
-                                                                                   const dealii::Point<dim> &x)
+                                                                                   [[maybe_unused]] const dealii::Point<dim> &x)
       {
-        GradientType<dim, NumberType, n_components> u_grad{};
-
-        for (size_t c = 0; c < static_cast<size_t>(n_components); ++c) {
-          const NumberType &u_val = stencil.values()[c];
-          for (int d = 0, i_n_1 = 0, i_n_2 = 1; d < dim; ++d, i_n_1 += 2, i_n_2 += 2) {
-            const auto dx_1 = stencil.neighbor_center(i_n_1) - stencil.center();
-            const NumberType du_1 = (stencil.neighbor_values(i_n_1)[c] - u_val) / dx_1[d];
-            const auto dx_2 = stencil.neighbor_center(i_n_2) - stencil.center();
-            const NumberType du_2 = (stencil.neighbor_values(i_n_2)[c] - u_val) / dx_2[d];
-
-            // x at the centre along d, up to rounding: the source points come from FEValues, the centre from
-            // the cell, and the two need not agree to the last bit.
-            const double tolerance = 1e-10 * std::min(std::abs(dx_1[d]), std::abs(dx_2[d]));
-            if (x[d] < stencil.center()[d] - tolerance)
-              u_grad[c][d] = du_1;
-            else if (x[d] > stencil.center()[d] + tolerance)
-              u_grad[c][d] = du_2;
-            else
-              u_grad[c][d] = Limiter::slope_limit(du_1, du_2);
-          }
-        }
-
-        return u_grad;
+        return compute_gradient<n_components>(stencil);
       }
 
       template <int n_components, typename Stencil>
