@@ -90,22 +90,40 @@ namespace DiFfRG
   }
 
   template <typename VectorType>
-  int IDADriver<VectorType>::newton_convergence_test(SUNNonlinearSolver NLS, N_Vector /*ycor*/, N_Vector delta,
+  int IDADriver<VectorType>::newton_convergence_test(SUNNonlinearSolver NLS, N_Vector ycor, N_Vector delta,
                                                      double tolerance, N_Vector weights, void *test)
   {
-    auto &state = *static_cast<NewtonTest *>(test);
+    auto &driver = *static_cast<IDADriver *>(test);
+    auto &state = driver.newton_test;
     const double norm = N_VWrmsNorm(delta, weights);
     int iteration = 0;
     SUNNonlinSolGetCurIter(NLS, &iteration);
+    bool converged = false;
     // A first correction this small leaves a Newton error far below the tolerance, whatever the rate.
     if (iteration == 0) {
       state.first_norm = norm;
-      return norm <= 1e-2 * tolerance ? SUN_SUCCESS : SUN_NLS_CONTINUE;
+      converged = norm <= 1e-2 * tolerance;
+    } else {
+      const double rate = std::pow(norm / state.first_norm, 1. / iteration);
+      if (rate > 0.9) return SUN_NLS_CONV_RECVR;
+      // rate/(1-rate) * norm bounds the remaining Newton error for a linearly converging iteration.
+      converged = rate / (1. - rate) * norm <= tolerance;
     }
-    const double rate = std::pow(norm / state.first_norm, 1. / iteration);
-    if (rate > 0.9) return SUN_NLS_CONV_RECVR;
-    // rate/(1-rate) * norm bounds the remaining Newton error for a linearly converging iteration.
-    return rate / (1. - rate) * norm <= tolerance ? SUN_SUCCESS : SUN_NLS_CONTINUE;
+
+    if (!converged) return SUN_NLS_CONTINUE;
+
+    // The final Newton correction has not passed through the residual callback.
+    // Re-evaluate the corrected candidate before success so recoverable domain
+    // errors (e.g. a nonpositive propagator mode) cannot bypass that callback.
+    SUNNonlinSolSysFn system = nullptr;
+    const int get_status = SUNNonlinSolGetSysFn_Newton(NLS, &system);
+    if (get_status != SUN_SUCCESS) return get_status;
+    if (system == nullptr) return SUN_ERR_ARG_CORRUPT;
+    auto final_residual = N_VClone(delta);
+    if (final_residual == nullptr) return SUN_ERR_MEM_FAIL;
+    const int status = system(ycor, final_residual, driver.ida_mem);
+    N_VDestroy(final_residual);
+    return status > 0 ? SUN_NLS_CONV_RECVR : status;
   }
 
   template <typename VectorType> void IDADriver<VectorType>::handle_pending_exception()
@@ -177,7 +195,7 @@ namespace DiFfRG
     // Newton iteration with our convergence test; see the class documentation.
     newton = SUNNonlinSol_Newton(yy, ctx);
     check(IDASetNonlinearSolver(ida_mem, newton), "IDASetNonlinearSolver");
-    check(SUNNonlinSolSetConvTestFn(newton, newton_convergence_test, &newton_test), "SUNNonlinSolSetConvTestFn");
+    check(SUNNonlinSolSetConvTestFn(newton, newton_convergence_test, this), "SUNNonlinSolSetConvTestFn");
     check(IDASetMaxNonlinIters(ida_mem, prm.maximum_newton_iterations), "IDASetMaxNonlinIters");
 
     // The linear solver forwards to solve_with_jacobian. It is declared matrix-iterative, so that IDA hands it a
