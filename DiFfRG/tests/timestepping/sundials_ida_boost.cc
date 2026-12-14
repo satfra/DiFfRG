@@ -1,5 +1,6 @@
 #define CATCH_CONFIG_MAIN
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <boilerplate/models.hh>
 
@@ -130,6 +131,8 @@ bool run_hybrid(const std::string &test_name, double expected_precision, double 
 
   try {
     time_stepper.run(initial_condition, 0., final_time);
+  } catch (const std::invalid_argument &) {
+    throw; // a configuration error, not a failure of the stepper
   } catch (std::exception &e) {
     std::cout << test_name << ": simulation finished with exception " << e.what() << std::endl;
     return false;
@@ -224,6 +227,18 @@ TEST_CASE("Test SUNDIALS IDA + Boost RK hybrid stepper", "[timestepping][sundial
   using TimeStepper = TimeStepperSUNDIALS_IDA_BoostRK<HybridAssembler<Model>, DefaultLinearSolver, 0>;
   REQUIRE(run_hybrid<Model, TimeStepper>("test_sundials_ida_boost_rk", 1e-3, 1e-3, 1., 5e-2, 1e-1, 1e-6, "trailing",
                                          1e-2, static_cast<double>(ImplicitTimestepperKind::ida_boost_rk)));
+}
+
+TEST_CASE("IDA hybrids reject an unknown coupling and name the admissible ones", "[timestepping][sundials_ida_boost]")
+{
+  using Model = Testing::ModelHybridRollback<1>;
+  using ABM = TimeStepperSUNDIALS_IDA_BoostABM<HybridAssembler<Model>>;
+  using RK = TimeStepperSUNDIALS_IDA_BoostRK<HybridAssembler<Model>, DefaultLinearSolver, 0>;
+  using Catch::Matchers::ContainsSubstring;
+  REQUIRE_THROWS_WITH((run_hybrid<Model, ABM>("test_bad_coupling_abm", 1e-3, 1e-3, 1., 5e-2, 1e-1, 1e-6, "ahead")),
+                      ContainsSubstring("\"ahead\"") && ContainsSubstring("trailing, half_step_ahead or lookahead"));
+  REQUIRE_THROWS_WITH((run_hybrid<Model, RK>("test_bad_coupling_rk", 1e-3, 1e-3, 1., 5e-2, 1e-1, 1e-6, "lookahead")),
+                      ContainsSubstring("\"lookahead\"") && ContainsSubstring("choose trailing"));
 }
 
 // Same problem with the variables integrated inside IDA: covers the variables residual and jacobian under MPI.
@@ -339,9 +354,9 @@ TEST_CASE("Hybrid ABM coupling-mode scan, dt_impl<<dt_expl, weak coupling",
 }
 
 // Stress test: severely under-resolved one-way coupling (smooth model, K=2) at very
-// coarse explicit steps so K*cur_dt = O(1). This is the regime where STAGGER's output
-// riding on half-step-EXTRAPOLATED coupling should overshoot, while LAG's interpolated
-// coupling stays bounded -- i.e. where LAG can beat STAGGER. Non-gating diagnostic.
+// coarse explicit steps so K*cur_dt = O(1). This is the regime where half_step_ahead's output
+// riding on half-step-EXTRAPOLATED coupling should overshoot, while trailing's interpolated
+// coupling stays bounded -- i.e. where trailing can beat half_step_ahead. Non-gating diagnostic.
 TEST_CASE("Hybrid ABM coupling-mode scan, stiff under-resolved one-way",
           "[timestepping][sundials_ida_boost][abm][.][scan][stiff]")
 {

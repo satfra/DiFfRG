@@ -17,8 +17,8 @@
 #include <DiFfRG/discretization/common/la_policy.hh>
 #include <DiFfRG/discretization/common/solution_view.hh>
 #include <DiFfRG/discretization/data/output_session.hh>
-#include <DiFfRG/timestepping/ida_rank_agreement.hh>
 #include <DiFfRG/timestepping/ida_driver.hh>
+#include <DiFfRG/timestepping/ida_rank_agreement.hh>
 #include <DiFfRG/timestepping/jacobian_alpha_update.hh>
 #include <DiFfRG/timestepping/linear_solver/GMRES.hh>
 #include <DiFfRG/timestepping/linear_solver/PETScDirect.hh>
@@ -56,9 +56,11 @@ namespace DiFfRG
     if (initial_data.block(1).size() == 0)
       throw std::runtime_error(
           "TimeStepperSUNDIALS_BoostRK::run: y contains no variables, use a different timestepper!");
-    if (config.get_string("/timestepping/explicit/coupling", "trailing") != "trailing")
-      throw std::invalid_argument("TimeStepperSUNDIALS_IDA_BoostRK: only /timestepping/explicit/coupling = trailing is "
-                                  "supported; TimeStepperSUNDIALS_IDA_BoostABM and TimeStepperESDIRK offer others.");
+    if (const std::string coupling = config.get_string("/timestepping/explicit/coupling", "trailing");
+        coupling != "trailing")
+      throw std::invalid_argument("TimeStepperSUNDIALS_IDA_BoostRK: /timestepping/explicit/coupling \"" + coupling +
+                                  "\" is not supported; choose trailing (TimeStepperSUNDIALS_IDA_BoostABM also offers "
+                                  "half_step_ahead and lookahead, TimeStepperESDIRK half_step_ahead).");
     // Start by setting up all needed matrices, i.e. jacobian, inverse of jacobian and the mass matrix (with two
     // sparsity patterns)
     SparseMatrixType spatial_jacobian;

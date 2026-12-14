@@ -90,9 +90,27 @@ TEST_CASE("ABM start below the base step grows back in a few evaluations", "[tim
       control.step(abm, rhs, y, t, dt, [](double, double, double) {});
     return n;
   };
-  // Starting at an eighth costs three Runge-Kutta steps (six evaluations each) at dt / 8, dt / 4 and dt / 2, and no
-  // return to the Runge-Kutta start once the multistep steps have begun.
+  // Starting at an eighth costs three more Runge-Kutta steps (six evaluations each), at dt / 8, dt / 4 and dt / 2.
   REQUIRE(evaluations(0.05 / 8.) <= evaluations(0.05) + 3 * 6);
+}
+
+TEST_CASE("ABM may double its step exactly when that keeps it past the Runge-Kutta start",
+          "[timestepping][abm][error_control]")
+{
+  const auto rhs = [](const Eigen::VectorXd &y, Eigen::VectorXd &dydt, const double) { dydt = -y; };
+  for (unsigned int k = 8; k <= 16; ++k) {
+    // k steps of 0.01, then one of 0.02.
+    internal::ABMWithErrorEstimate<8> abm;
+    Eigen::VectorXd y = Eigen::VectorXd::Ones(1);
+    double t = 0.;
+    for (unsigned int i = 0; i < k; ++i, t += 0.01)
+      abm.do_step(rhs, y, t, 0.01);
+    REQUIRE(abm.past_start());
+    const bool may_double = abm.may_double();
+    abm.do_step(rhs, y, t, 0.02);
+    INFO("after " << k << " steps");
+    REQUIRE(abm.past_start() == may_double);
+  }
 }
 
 TEST_CASE("ABM Milne factor", "[timestepping][abm][error_control]")

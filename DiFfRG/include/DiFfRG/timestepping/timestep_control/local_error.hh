@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <type_traits>
 
 namespace DiFfRG
 {
@@ -42,18 +43,23 @@ namespace DiFfRG
       double sum = 0.;
       if constexpr (is_distributed_la<VectorType>) {
 #ifdef DEAL_II_WITH_PETSC
-        // The owned entries, read from PETSc's local arrays.
+        // The owned entries, read from PETSc's local arrays; a block vector has none (VECNEST).
+        static_assert(std::is_same_v<VectorType, dealii::PETScWrappers::MPI::Vector>,
+                      "weighted_rms: only non-block PETSc vectors are supported");
+        const auto check = [](const PetscErrorCode code) {
+          if (code != 0) throw std::runtime_error("weighted_rms: PETSc could not access a vector's local array.");
+        };
         const PetscScalar *pe, *pa, *pb, *pt = nullptr;
-        VecGetArrayRead(static_cast<const Vec &>(e), &pe);
-        VecGetArrayRead(static_cast<const Vec &>(a), &pa);
-        VecGetArrayRead(static_cast<const Vec &>(b), &pb);
-        if (local_atol) VecGetArrayRead(static_cast<const Vec &>(*local_atol), &pt);
+        check(VecGetArrayRead(static_cast<const Vec &>(e), &pe));
+        check(VecGetArrayRead(static_cast<const Vec &>(a), &pa));
+        check(VecGetArrayRead(static_cast<const Vec &>(b), &pb));
+        if (local_atol) check(VecGetArrayRead(static_cast<const Vec &>(*local_atol), &pt));
         sum = add_terms(
             pe, pa, pb, [&](const std::size_t i) { return pt ? double(pt[i]) : atol; }, e.locally_owned_size());
-        if (local_atol) VecRestoreArrayRead(static_cast<const Vec &>(*local_atol), &pt);
-        VecRestoreArrayRead(static_cast<const Vec &>(b), &pb);
-        VecRestoreArrayRead(static_cast<const Vec &>(a), &pa);
-        VecRestoreArrayRead(static_cast<const Vec &>(e), &pe);
+        if (local_atol) check(VecRestoreArrayRead(static_cast<const Vec &>(*local_atol), &pt));
+        check(VecRestoreArrayRead(static_cast<const Vec &>(b), &pb));
+        check(VecRestoreArrayRead(static_cast<const Vec &>(a), &pa));
+        check(VecRestoreArrayRead(static_cast<const Vec &>(e), &pe));
         sum = MPI::sum_reduce(e.get_mpi_communicator(), sum);
 #endif
       } else

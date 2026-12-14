@@ -424,7 +424,7 @@ namespace DiFfRG
     // a regime where the expensive explicit sector is nearly autonomous w.r.t. the cheap
     // implicit one. With weak arrow-1 coupling, the explicit trajectory is robust to small
     // errors in the spatial data fed into it -- the failure mode that destabilises the
-    // single-buffer stagger (mode 1) -- so this isolates how the serving choice (predictor
+    // half_step_ahead coupling -- so this isolates how the serving choice (predictor
     // vs lookahead) affects the *implicit* accuracy.
     //
     // FEM:        du/dt = -K (u - v)            (source reads v via extractor[1], full K)

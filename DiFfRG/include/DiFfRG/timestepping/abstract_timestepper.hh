@@ -74,7 +74,7 @@
  * |--------------------------------------------------|--------|---------|---------|
  * | `/timestepping/output_dt`                        | double | 0.1     | all: output every `output_dt` in \f$t\f$ |
  * | `/timestepping/implicit/dt`                      | double | 1e-4    | initial step of the implicit steppers |
- * | `/timestepping/implicit/minimal_dt`              | double | 1e-14   | smallest step. IDA steppers: bound on IDA's step size, which fails rather than step below it, and time resolution of the stuck check; ESDIRK: at it steps are accepted regardless of error estimate and Newton convergence. |
+ * | `/timestepping/implicit/minimal_dt`              | double | 1e-14   | smallest step. IDA steppers: bound on IDA's step size, which fails rather than step below it, and time resolution of the stuck check; ESDIRK: at it steps are accepted regardless of error estimate and Newton convergence, but 10 such steps in a row abort the run (unless minimal_dt = maximal_dt) |
  * | `/timestepping/implicit/maximal_dt`              | double | 1       | largest step |
  * | `/timestepping/implicit/abs_tol`                 | double | 1e-13 (warns) | local error test (all implicit steppers); ESDIRK: also Newton convergence |
  * | `/timestepping/implicit/rel_tol`                 | double | 1e-7 (warns)  | as abs_tol |

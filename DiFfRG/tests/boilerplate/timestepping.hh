@@ -43,7 +43,7 @@ template <typename Model, typename Discretization, typename Assembler, typename 
           bool adapt = false>
 bool run(std::string test_name, double expected_precision, const std::string &required_diagnostic_table = {},
          const double expected_stepper_kind = std::numeric_limits<double>::quiet_NaN(),
-         const std::vector<double> &required_stages = {}, const bool jacobian_diagnostics = true,
+         const std::vector<unsigned int> &required_stages = {}, const bool jacobian_diagnostics = true,
          const std::string &esdirk_method = "esdirk4")
 {
   using namespace dealii;
@@ -247,8 +247,8 @@ bool run(std::string test_name, double expected_precision, const std::string &re
         }
       } while (std::getline(table, data_line));
 
-      for (const double required_stage : required_stages)
-        valid &= observed_stages.contains(static_cast<unsigned int>(required_stage));
+      for (const unsigned int required_stage : required_stages)
+        valid &= observed_stages.contains(required_stage);
     }
 
     if (!valid) std::cerr << "Invalid diagnostic table " << table_path << std::endl;
@@ -262,7 +262,7 @@ bool run(std::string test_name, double expected_precision, const std::string &re
     for (uint component = 0; component < n_components; component++) {
       double numeric_solution = initial_condition.spatial_data()[n_components * i + component];
       const auto &error_condition = is_close(numeric_solution, analytical_solution[component], expected_precision);
-      if (!error_condition && 1) {
+      if (!error_condition) {
         const auto abs_error = std::abs(numeric_solution - analytical_solution[component]);
         std::cout << std::setprecision(17) << "at x = " << support_points[i * n_components]
                   << " component: " << component << " numerical: " << numeric_solution

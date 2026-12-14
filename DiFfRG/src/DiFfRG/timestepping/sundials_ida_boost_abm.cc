@@ -131,7 +131,7 @@ namespace DiFfRG
 
     internal::ABMWithErrorEstimate<8> variable_stepper;
 
-    // [PREDICT] Persistent cache for the forward lookahead: a copy of the multistep
+    // [lookahead] Persistent cache for the forward lookahead: a copy of the multistep
     // stepper plus the lookahead trajectory it has produced beyond the committed buffer
     // front. The cache is valid until the committed buffer / checkpoints change (i.e. until
     // commit_segment_to runs, which happens between IDA steps, never within one Newton
@@ -240,27 +240,25 @@ namespace DiFfRG
     const double base_dt = std::min(expl.dt, expl.maximal_dt);
     double cur_dt = base_dt;
 
-    // How the explicit variables couple to the implicit spatial block, chosen by /timestepping/explicit/coupling; the
-    // code calls the options LAG, STAGGER and PREDICT:
-    //   trailing (LAG): the explicit buffer lags IDA. The committed/output trajectory reads the spatial coupling
+    // How the explicit variables couple to the implicit spatial block, chosen by /timestepping/explicit/coupling:
+    //   trailing: the explicit buffer lags IDA. The committed/output trajectory reads the spatial coupling
     //     interpolated between accepted checkpoints (best one-way accuracy), and v is served to IDA by a forward
     //     predictor (cheap, but the served v plateaus, so the two-way coupling error floors). One set of explicit
     //     steps.
-    //   half_step_ahead (STAGGER, default): the explicit grid leads the accepted region by half a step
+    //   half_step_ahead (default): the explicit grid leads the accepted region by half a step
     //     (midpoint-triggered, advance_lead_half). The spatial coupling is extrapolated only half an explicit step, and
     //     IDA's queries past the midpoint are served by interpolation. One set of explicit steps; trades a bounded
     //     half-step extrapolation in the output for an interpolated v.
-    //   lookahead (PREDICT, expensive): the LAG committed/output path, and in addition v served to IDA from a separate
+    //   lookahead (expensive): the trailing committed/output path, and in addition v served to IDA from a separate
     //     forward lookahead integration, interpolated to the query time. Both coupling directions are interpolated
     //     (best accuracy) at the cost of a second set of explicit right-hand-side evaluations.
     const std::string coupling = config.get_string("/timestepping/explicit/coupling", "half_step_ahead");
-    const bool mode_lag = coupling == "trailing";
-    const bool mode_stagger = coupling == "half_step_ahead";
-    const bool mode_predict = coupling == "lookahead";
-    if (!mode_lag && !mode_stagger && !mode_predict)
+    const bool half_step_ahead = coupling == "half_step_ahead";
+    const bool lookahead = coupling == "lookahead";
+    if (!half_step_ahead && !lookahead && coupling != "trailing")
       throw std::invalid_argument("TimeStepperSUNDIALS_IDA_BoostABM: unknown /timestepping/explicit/coupling \"" +
                                   coupling + "\"; choose trailing, half_step_ahead or lookahead.");
-    // Largest IDA time confirmed accepted (drives the half-step trigger in STAGGER mode).
+    // Largest IDA time confirmed accepted (drives the half-step trigger with half_step_ahead).
     double t_accepted = t_start;
 
     // Linearly interpolate the buffered trajectory to time t (clamped to the buffer range).
@@ -317,9 +315,9 @@ namespace DiFfRG
       evaluate_variable_rhs(variable_buffer[N - 1], dv_committed);
     };
 
-    // [STAGGER, investigation] Re-anchor the forward predictor at the explicit buffer's
+    // [half_step_ahead] Re-anchor the forward predictor at the explicit buffer's
     // front, with a slope from backward-differencing the last two buffer points (no extra
-    // RHS eval). Needed because STAGGER never calls commit_segment_to, so otherwise the
+    // RHS eval). Needed because half_step_ahead never calls commit_segment_to, so otherwise the
     // predictor stays frozen at t_start with t_start's slope and is served (stale) for
     // every first-half query.
     auto refresh_predictor_from_buffer_tail = [&]() {
@@ -369,7 +367,7 @@ namespace DiFfRG
       variable_buffer_times.push_back(step_time);
     };
 
-    // [STAGGER] Advance the REAL explicit buffer forward in whole cur_dt steps -- each
+    // [half_step_ahead] Advance the REAL explicit buffer forward in whole cur_dt steps -- each
     // taken exactly ONCE over the run -- until its front leads the accepted spatial region
     // (t_accepted) by no more than half a step. Equivalently, the step landing on a grid
     // point t_{k+1} is taken once t_accepted has reached the interval midpoint t_k + dt/2,
@@ -391,7 +389,7 @@ namespace DiFfRG
       spatial_extrapolate = false;
     };
 
-    // [STAGGER] Drain whole cur_dt steps until the buffer brackets `target` (used at output
+    // [half_step_ahead] Drain whole cur_dt steps until the buffer brackets `target` (used at output
     // / t_stop, where the accepted spatial state at `target` is already a checkpoint, so the
     // coupling is interpolated up to it).
     auto advance_lead_to = [&](const double target) {
@@ -437,8 +435,8 @@ namespace DiFfRG
       if (spatial_ckpt_times.empty() || t - spatial_ckpt_times.back() >= 0.5 * cur_dt - 1e-12) push_checkpoint(t, S);
     };
 
-    // [PREDICT] Serve v(t) to IDA from a forward LOOKAHEAD, CACHED per accepted
-    // frontier. The committed/output buffer keeps advancing via the LAG path's
+    // [lookahead] Serve v(t) to IDA from a forward LOOKAHEAD, CACHED per accepted
+    // frontier. The committed/output buffer keeps advancing via the trailing path's
     // commit_segment_to (interpolated coupling), so both arrows are interpolated -- best
     // accuracy. The lookahead trajectory (look_times / look_states), produced by a copy of
     // the multistep stepper that reads the spatial coupling extrapolated to each endpoint,
@@ -524,12 +522,13 @@ namespace DiFfRG
         spatial_lo_time = t_committed;
         // Refresh the predictor used by the next speculative Newton solve.
         refresh_dv_committed_from_buffer();
-        // The committed front / checkpoints moved -> the PREDICT lookahead cache is stale.
+        // The committed front / checkpoints moved -> the lookahead cache is stale.
         look_valid = false;
       }
     };
 
-    // [STAGGER] The fading offset that keeps the served v(t) continuous when the buffer advances (see serve_variables).
+    // [half_step_ahead] The fading offset that keeps the served v(t) continuous when the buffer advances (see
+    // serve_variables).
     VectorType v_served = variable_y, serve_offset = variable_y;
     serve_offset = 0.;
     double t_served = 0., served_front = 0., t_offset = 0., offset_width = 0.;
@@ -543,7 +542,7 @@ namespace DiFfRG
     // Newton iterations at the same trial endpoint (and retries after rejection) all see
     // the same v(t) -- which is what keeps Newton convergent when the FEM source reads v.
     auto serve_variables = [&](VectorType &variable_y, const double t) {
-      if (mode_stagger) {
+      if (half_step_ahead) {
         // Keep the explicit grid half a step ahead of the accepted region, then: queries
         // past the current interval's midpoint fall inside the buffer -> interpolate
         // (centered); queries still in the first half are served by the forward predictor
@@ -579,7 +578,7 @@ namespace DiFfRG
         t_served = t;
         v_served = variable_y;
         have_served = true;
-      } else if (mode_predict) {
+      } else if (lookahead) {
         serve_lookahead(variable_y, t);
       } else {
         eval_predictor(variable_ret, t);
@@ -625,12 +624,12 @@ namespace DiFfRG
         // IDA advanced -> the previous trial at `frontier` was accepted. spatial_hi
         // (saved from the last call at `frontier`) is the converged spatial state there.
         t_accepted = std::max(t_accepted, frontier);
-        if (mode_stagger) {
+        if (half_step_ahead) {
           // Record it as a (downsampled) checkpoint feeding the spatial extrapolation; the
           // explicit buffer is advanced lazily in the serving step below, not here.
           maybe_push_checkpoint(frontier, spatial_hi);
         } else if (frontier > t_committed && !is_close(frontier, t_committed)) {
-          // LAG / PREDICT: fold the accepted segment into the committed (interpolated)
+          // trailing / lookahead: fold the accepted segment into the committed (interpolated)
           // output buffer.
           commit_segment_to(spatial_hi, frontier);
         }
@@ -664,7 +663,7 @@ namespace DiFfRG
         request_variables(variable_y, spatial_y, t);
         return;
       }
-      if (mode_stagger) {
+      if (half_step_ahead) {
         // The accepted spatial state at t is known here, so record it as a checkpoint
         // (anchoring the spatial coupling at the right end), then advance the explicit
         // buffer up to t and interpolate. Each step is still taken exactly once.

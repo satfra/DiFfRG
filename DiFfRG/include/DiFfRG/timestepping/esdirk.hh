@@ -34,8 +34,8 @@ namespace DiFfRG
    *   m(U_i, U'_i) + R(U_i) = 0\,, \qquad U'_i = \frac{U_i - u_n - h\sum_{j<i} a_{ij} U'_j}{\gamma h}\,,
    * \f]
    * with the explicit stage \f$U_0 = u_n\f$, \f$U'_0 = u'_n\f$, and \f$u_{n+1}\f$ the last stage. All stages share the
-   * Newton matrix
-   * \f$A = M + \gamma h J\f$ with \f$M = \partial m/\partial u'\f$ and \f$J = \partial(m + R)/\partial u\f$. As in IDA,
+   * Newton matrix \f$A = M + \gamma h J\f$ with \f$M = \partial m/\partial u'\f$ and \f$J = \partial(m + R)/\partial
+   * u\f$. As in IDA,
    * \f$u'\f$ is read off the stage formula, so a Newton iteration costs one residual and nothing else. An
    * under-converged stage leaves \f$u'_n\f$ slightly inconsistent with \f$u_n\f$, though. After a failed attempt
    * (and at the start, after a mesh adaptation, a restart, or when the variables at \f$t_n\f$ changed) the defect
@@ -51,36 +51,37 @@ namespace DiFfRG
    * rate last measured with the same \f$A\f$ is used (times 2), in at most three stages in a row. \f$A\f$ is
    * reassembled at the next step if Newton contracted slower than \f$\rho = 0.3\f$, and right away (at most once
    * per step attempt) if Newton fails with an \f$A\f$ from an earlier step; it is rescaled and refactorized without
-   * reassembly when
-   * \f$h\f$ changed by more than 50%. Direct solves skip iterative refinement
+   * reassembly when \f$h\f$ changed by more than 50%. Direct solves skip iterative refinement
    * (/timestepping/implicit/iterative_refinement is ignored).
    *
    * **Step size.** The local error estimate \f$e\f$ is the difference to the embedded method, filtered by the Newton
    * matrix: \f$A e = h M \sum_j (b_j - \hat b_j) U'_j\f$. A step is rejected and retried with a smaller \f$h\f$ if
-   * \f$\sqrt{\frac1N\sum_i (e_i / (\text{atol} + \text{rtol}\max(|u_{n,i}|, |u_{n+1,i}|)))^2} > 1\f$, with atol, rtol =
-   * /timestepping/implicit/abs_tol, rel_tol (the same norm measures the Newton error); a PI controller (TC_PI, without
-   * dead band) chooses the next step. Steps stay in [implicit/minimal_dt, implicit/maximal_dt]; at minimal_dt a step
-   * is accepted regardless of the error estimate and of Newton convergence, but after 10 such steps in a row the run
-   * fails (unless minimal_dt = maximal_dt fixes the step). Frames are written at \f$t_\text{start} + n\,\f$output_dt
-   * and at the final time, interpolated within the step that reaches them (cubic Hermite through
+   * \f$\sqrt{\frac1N\sum_i (e_i / (\text{atol}_i + \text{rtol}\max(|u_{n,i}|, |u_{n+1,i}|)))^2} > 1\f$, with rtol =
+   * /timestepping/implicit/rel_tol and atol_i = /timestepping/implicit/abs_tol, or the model's per-dof absolute
+   * tolerances if it gives any (def::HasAbsTolerances, re-read before every step). The same norm measures the Newton
+   * error. A PI controller (TC_PI, without dead band) chooses the next step. Steps stay in [implicit/minimal_dt,
+   * implicit/maximal_dt]; at minimal_dt a step is accepted regardless of the error estimate and of Newton convergence,
+   * but after 10 such steps in a row the run fails (unless minimal_dt = maximal_dt fixes the step). Frames are written
+   * at \f$t_\text{start} + n\,\f$output_dt and at the final time, interpolated within the step that reaches them (cubic
+   * Hermite through
    * \f$u_n, u'_n, u_{n+1}, u'_{n+1}\f$).
    *
    * **Variables.** If the flow has variables, they are integrated by an explicit method with its own step size,
    * `/timestepping/explicit/method` = `abm` (default; 8-step Adams-Bashforth-Moulton, see
    * TimeStepperSUNDIALS_IDA_BoostABM), `rk45` (Cash-Karp) or `rk78` (Fehlberg), with the parameters of the
    * `/timestepping/explicit` section; the section is required then. The explicit side reads the FE solution by cubic
-   * Hermite interpolation between accepted FE steps, and serves the variables to the FE stages by cubic Hermite
-   * interpolation of its own trajectory, or, beyond its last step, by a quadratic extrapolation of it. The FE stages
-   * thus see a fixed function \f$v(t)\f$, independent of the Newton iterate. `/timestepping/explicit/coupling` sets how
-   * far the explicit side runs ahead of the accepted FE solution:
+   * Hermite interpolation between stored accepted FE states (at least half an explicit step apart), and serves the
+   * variables to the FE stages by cubic Hermite interpolation of its own trajectory, or, beyond its last step, by a
+   * quadratic extrapolation of it. The FE stages thus see a fixed function \f$v(t)\f$, independent of the Newton
+   * iterate. `/timestepping/explicit/coupling` sets how far the explicit side runs ahead of the accepted FE solution:
    * - `half_step_ahead` (default): an explicit step is taken once the FE solution has reached its midpoint, so it reads
    *   the FE solution extrapolated over at most half a step, and the FE stages mostly read interpolated variables.
    * - `trailing`: an explicit step is taken once the FE solution has reached its end. It never reads extrapolated FE
    *   data, but the FE stages always read extrapolated variables.
    *
    * The variables' flow is evaluated only by the explicit steps. A frame is written once the explicit side has passed
-   * its time, with interpolated variables; for a model that requests restarts, and at the end, frames beyond the last
-   * explicit step are written right away with extrapolated ones.
+   * its time, with interpolated variables; for a model that requests restarts, and after a failure, frames beyond the
+   * last explicit step are written right away with extrapolated ones.
    *
    * **Mesh adaptation and restarts.** The mesh adaptor is asked before every step; the state, its derivative and the
    * other stored FE states are transferred to the new mesh. A model that requests restarts (HasNeedsRestart) is asked

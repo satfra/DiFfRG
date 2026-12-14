@@ -24,8 +24,9 @@ namespace DiFfRG
      * The stepper keeps the right-hand side at past points of the trajectory. When the step size changes, this history
      * is resampled onto the new step size: halving interpolates the polynomial through the stored points (the same
      * polynomial the Adams formulas integrate, so the order is kept), doubling picks every other point of a history
-     * that is kept 2 * Steps long. Only while there are fewer than Steps points -- the first Steps - 1 steps of a run
-     * -- are steps taken by an embedded Runge-Kutta pair (Cash-Karp 5(4)) instead, whose error estimate stands in.
+     * that is kept 2 * Steps long. Only while there are fewer than Steps points -- at the start of a run, which a
+     * doubling of the step during it prolongs -- are steps taken by an embedded Runge-Kutta pair (Cash-Karp 5(4))
+     * instead, whose error estimate stands in.
      *
      * Error estimate of a multistep step: with the Adams-Bashforth coefficients g_m = 1 - sum_{j<m} g_j / (m + 1 - j),
      * the predictor has error constant g_Steps and the corrector g*_Steps = g_Steps - g_{Steps-1}. The local error of
@@ -76,7 +77,7 @@ namespace DiFfRG
       const State &error_estimate() const { return error; }
 
       /// Whether the last step was a multistep one, i.e. the Runge-Kutta start is over.
-      bool started() const { return history.size() >= Steps; }
+      bool past_start() const { return history.size() >= Steps; }
       /// Whether doubling the step after the last one keeps Steps points of history to resample from.
       bool may_double() const { return history.size() + 2 >= 2 * Steps; }
 
@@ -218,7 +219,8 @@ namespace DiFfRG
           t += dt;
           if (prm.enabled) {
             calm_steps = err < 0.25 ? calm_steps + 1 : 0;
-            const bool grow = stepper.started() ? calm_steps >= Stepper::steps && stepper.may_double() : err < 1. / 64.;
+            const bool grow =
+                stepper.past_start() ? calm_steps >= Stepper::steps && stepper.may_double() : err < 1. / 64.;
             if (grow && dt < prm.base_dt && may_grow(t, dt)) {
               dt = std::min(2. * dt, prm.base_dt);
               calm_steps = 0;

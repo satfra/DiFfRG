@@ -131,7 +131,7 @@ Read by IDA, ESDIRK and the FE part of the IDA hybrids.
 | `abs_tol` | double | 1e-13 *(warns)* | Absolute local error tolerance. |
 | `rel_tol` | double | 1e-7 *(warns)* | Relative local error tolerance. |
 | `dt` | double | 1e-4 | Initial step. |
-| `minimal_dt` | double | 1e-14 | Smallest step. IDA: a stepper stuck below it aborts the run; ESDIRK: steps of this size are accepted regardless of the error estimate and Newton convergence. |
+| `minimal_dt` | double | 1e-14 | Smallest step. IDA: a stepper stuck below it aborts the run; ESDIRK: steps of this size are accepted regardless of the error estimate and Newton convergence, but 10 such steps in a row abort the run (unless `minimal_dt` = `maximal_dt` fixes the step). |
 | `maximal_dt` | double | 1 | Largest step. |
 | `max_non_linear_iterations` | uint | 3 | Newton iterations per IDA step attempt. |
 | `iterative_refinement` | bool | true | Refine every `UMFPack` solve iteratively (not ESDIRK). |

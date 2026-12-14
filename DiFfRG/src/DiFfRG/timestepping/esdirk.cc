@@ -230,8 +230,9 @@ namespace DiFfRG
       if (name == "half_step_ahead") return 0.5;
       if (name == "trailing") return 0.;
       if (name == "lookahead")
-        throw std::invalid_argument("TimeStepperESDIRK: /timestepping/explicit/coupling = \"lookahead\" is only "
-                                    "supported by TimeStepperSUNDIALS_IDA_BoostABM.");
+        throw std::invalid_argument(
+            "TimeStepperESDIRK: /timestepping/explicit/coupling \"lookahead\" is only "
+            "supported by TimeStepperSUNDIALS_IDA_BoostABM; choose half_step_ahead or trailing.");
       throw std::invalid_argument("TimeStepperESDIRK: unknown /timestepping/explicit/coupling \"" + name +
                                   "\"; choose half_step_ahead or trailing.");
     }
@@ -258,11 +259,13 @@ namespace DiFfRG
       /// Start over at (t, x): the history of the stepper is dropped, and the next step is @p dt_start.
       void restart(const double t, const State &x, const double dt_start)
       {
-        dt = std::min(dt_start, prm.maximal_dt);
+        dt = dt_start;
+        // The slope before the trajectory changes: if the flow fails, the trajectory still ends at a complete point.
+        State slope(x.size());
+        rhs(x, slope, t);
         times.assign(1, t);
         values.assign(1, x);
-        slopes.assign(1, State(x.size()));
-        rhs(values.back(), slopes.back(), t);
+        slopes.assign(1, std::move(slope));
         using boost::numeric::odeint::make_controlled;
         switch (prm.method) {
         case ExplicitMethod::abm:
@@ -270,7 +273,7 @@ namespace DiFfRG
           abm_control.emplace(internal::ABMStepControl::Parameters{.enabled = prm.error_control,
                                                                    .aligned = false,
                                                                    .t0 = t,
-                                                                   .base_dt = std::min(prm.dt, prm.maximal_dt),
+                                                                   .base_dt = prm.dt,
                                                                    .minimal_dt = prm.minimal_dt,
                                                                    .abs_tol = prm.abs_tol,
                                                                    .rel_tol = prm.rel_tol});
@@ -312,10 +315,14 @@ namespace DiFfRG
         // h is now the step the controller suggests next. A step shortened to max_step keeps the previous size, unless
         // the controller had to shrink the shortened step itself.
         dt = std::min(h_try < dt && h >= h_try ? dt : h, prm.maximal_dt);
+        if (!(t > t_start))
+          throw std::runtime_error("TimeStepperESDIRK: the explicit step made no progress at t = " +
+                                   std::to_string(t_start));
+        State slope(x.size());
+        rhs(x, slope, t);
         times.push_back(t);
         values.push_back(std::move(x));
-        slopes.emplace_back(values.back().size());
-        rhs(values.back(), slopes.back(), t);
+        slopes.push_back(std::move(slope));
         return t - t_start;
       }
 
@@ -404,36 +411,31 @@ namespace DiFfRG
 
     const auto n_variables = initial_condition.data().n_blocks() > 1 ? initial_condition.variable_data().size() : 0;
     const bool hybrid = n_variables > 0;
-    std::optional<ExplicitMethod> explicit_method;
-    double lead = 0.;
-    if (hybrid && this->m_is_explicit) {
-      explicit_method = parse_explicit_method(config.get_string("/timestepping/explicit/method", "abm"));
-      lead = parse_coupling(config.get_string("/timestepping/explicit/coupling", "half_step_ahead"));
-    } else if (hybrid)
+    if (hybrid && !this->m_is_explicit)
       throw std::invalid_argument("TimeStepperESDIRK: the flow has variables, which are integrated by an explicit "
                                   "method; configure it in /timestepping/explicit.");
+    const double lead =
+        hybrid ? parse_coupling(config.get_string("/timestepping/explicit/coupling", "half_step_ahead")) : 0.;
 
     // ------------------------------------------------------------------------------------------------------------
     // FE state
     // ------------------------------------------------------------------------------------------------------------
 
-    // u_n and u'_n (zero where unknown, f_n_valid false), the step before (for frames), the defect of u'_n, the
-    // stages of this step and of the last (for the predictor).
+    // u_n and u'_n (zero where unknown, f_n_valid false), the defect of u'_n, the stages of this step and of the last
+    // (for the predictor and, with U_prev[0] = u at the start of the last step and Udot[0] its slope, for frames).
     VectorType u_n = initial_condition.spatial_data();
-    VectorType f_n, u_nm1, f_nm1, slope_defect;
-    double t_nm1 = start;
-    bool f_n_valid = false, f_nm1_valid = false;
+    VectorType f_n, slope_defect;
+    bool f_n_valid = false, last_start_slope_valid = false;
     std::vector<VectorType> U(s), Udot(s), U_prev(s);
     std::vector<double> t_prev(s, 0.);
     bool history_valid = false;
-    VectorType stage_base, stage_u_dot, newton_residual, newton_initial, stage_predictor, du, error_combination,
-        error_rhs, error, frame_state;
+    VectorType stage_base, stage_u_dot, newton_residual, stage_predictor, du, error_combination, error_rhs, error,
+        frame_state;
     VectorType coupling_state;
     // (Re)size the vectors that are not transferred on a mesh adaptation.
     auto reinit_work_vectors = [&]() {
-      for (VectorType *v :
-           {&u_nm1, &f_nm1, &slope_defect, &stage_base, &stage_u_dot, &newton_residual, &newton_initial,
-            &stage_predictor, &du, &error_combination, &error_rhs, &error, &frame_state, &coupling_state})
+      for (VectorType *v : {&slope_defect, &stage_base, &stage_u_dot, &newton_residual, &stage_predictor, &du,
+                            &error_combination, &error_rhs, &error, &frame_state, &coupling_state})
         v->reinit(u_n);
       for (auto &v : U)
         v.reinit(u_n);
@@ -532,6 +534,12 @@ namespace DiFfRG
                           .minimum_verbosity = 1});
     };
 
+    auto reinit_views = [&]() {
+      assembler.reinit_solution_view(state_view);
+      assembler.reinit_solution_view(state_dot_view);
+      if (hybrid) assembler.reinit_solution_view(coupling_view);
+    };
+    reinit_views();
     if (hybrid) {
       SolutionView<VectorType> initial_variables_view;
       internal::reinit_variables_view(initial_variables_view, n_variables, comm);
@@ -540,7 +548,8 @@ namespace DiFfRG
       variable_eval = variables;
       variable_residual = variables;
       checkpoints.push_back({start, u_n, VectorType(), false});
-      explicit_side.emplace(ExplicitSide::Parameters{.method = *explicit_method,
+      explicit_side.emplace(ExplicitSide::Parameters{.method = parse_explicit_method(
+                                                         config.get_string("/timestepping/explicit/method", "abm")),
                                                      .dt = expl.dt,
                                                      .minimal_dt = expl.minimal_dt,
                                                      .maximal_dt = expl.maximal_dt,
@@ -548,14 +557,6 @@ namespace DiFfRG
                                                      .rel_tol = expl.rel_tol,
                                                      .error_control = expl.error_control},
                             variable_rhs);
-    }
-    auto reinit_views = [&]() {
-      assembler.reinit_solution_view(state_view);
-      assembler.reinit_solution_view(state_dot_view);
-      if (hybrid) assembler.reinit_solution_view(coupling_view);
-    };
-    reinit_views();
-    if (hybrid) {
       dealii_to_eigen(variables, variable_point);
       explicit_side->restart(start, variable_point, expl.dt);
     }
@@ -593,8 +594,8 @@ namespace DiFfRG
         checkpoints.pop_back();
       checkpoints.push_back({t, u, f ? *f : VectorType(), f != nullptr});
     };
-    // Drop what no later explicit step or FE stage reads: checkpoints before the explicit side's last point (but
-    // the three latest, for extrapolation), the explicit trajectory before t_n.
+    // Drop what no later explicit step or frame reads: the checkpoints before the last one at or before the explicit
+    // side's last point (but not the three latest, for extrapolation), and the explicit trajectory before t_n.
     auto forget_history = [&](const double t_n) {
       while (checkpoints.size() > 3 && checkpoints[1].t <= explicit_side->front())
         checkpoints.pop_front();
@@ -609,7 +610,6 @@ namespace DiFfRG
     // A dead band would keep the Newton matrix valid for longer, but rescaling it is cheap, and keeping a step the
     // controller wants to shrink only leads to rejected steps.
     tc.set_dead_band(1., 1.);
-    assembler.set_time(start);
 
     // The Newton matrix A = M + g h_A J with M = dm/du' and J = dR/du + dm/du, and M alone, from which A is rescaled to
     // a new step size.
@@ -715,11 +715,11 @@ namespace DiFfRG
     };
 
     // Solve g h [m(u, u') + R(u) + w_i r_n] = 0 at t_stage, u' = (u - stage_base) / (g h); u is the predictor on
-    // entry. stage_defect_weight = g h w_i if the stages correct for the defect r_n, else 0.
+    // entry, a copy of which is in stage_predictor. stage_defect_weight = g h w_i if the stages correct for the defect
+    // r_n, else 0.
     double stage_defect_weight = 0.;
     double max_rate = 0.;
     auto newton = [&](VectorType &u, const double t_stage, const double dt) {
-      newton_initial = u;
       max_rate = 0.;
       double previous_norm = 0.;
       for (unsigned int it = 0; it < newton_max_iterations; ++it) {
@@ -732,9 +732,10 @@ namespace DiFfRG
         // Non-finite at the predictor: the step is too long. After an update: Newton diverged.
         if (!std::isfinite(residual_norm)) return it == 0 ? NewtonResult::invalid_predictor : NewtonResult::failed;
         du = 0;
-        agreed([&]() { linSolver.solve(newton_residual, du, std::min(impl.abs_tol, impl.rel_tol * residual_norm)); });
+        // An iterative solver needs only a few digits of the update; Newton iterates anyway.
+        agreed([&]() { linSolver.solve(newton_residual, du, std::max(impl.abs_tol, 1e-3 * residual_norm)); });
         u.add(-1., du);
-        const double norm = error_norm(du, newton_initial, u);
+        const double norm = error_norm(du, stage_predictor, u);
         if (!std::isfinite(norm)) return NewtonResult::failed;
         if (it == 0) {
           if (norm <= 0.1 * tab.newton_tolerance) return NewtonResult::converged;
@@ -835,7 +836,7 @@ namespace DiFfRG
     // Steps
     // ------------------------------------------------------------------------------------------------------------
 
-    auto dt_step = [&](const double t, const double dt) {
+    auto attempt_step = [&](const double t, const double dt) {
       error_estimate = std::numeric_limits<double>::infinity();
       matrix_current = false;
       if (local_tol_active) {
@@ -892,10 +893,7 @@ namespace DiFfRG
                                      " > 1");
 
       // Accepted.
-      u_nm1.swap(u_n);
-      f_nm1.swap(f_n);
-      f_nm1_valid = f_n_valid;
-      t_nm1 = t;
+      last_start_slope_valid = f_n_valid;
       for (unsigned int j = 0; j < s; ++j) {
         U_prev[j].swap(U[j]);
         t_prev[j] = t + tab.c[j] * dt;
@@ -934,23 +932,24 @@ namespace DiFfRG
     // After an accepted step to t_n: the explicit side follows, frames up to t_n are written, and the model may ask
     // for a restart.
     auto after_step = [&](const double t_n) {
+      const double front_before = hybrid ? explicit_side->front() : 0.;
       if (hybrid) {
         push_checkpoint(t_n, u_n, &f_n);
-        const double front_before = explicit_side->front();
         advance_explicit(t_n);
-        output_grid.advance_to(t_n, [&](const double t_out) {
-          hermite(frame_state, t_out, t_nm1, u_nm1, f_nm1_valid ? &f_nm1 : nullptr, t_n, u_n, &f_n);
+      }
+      output_grid.advance_to(t_n, [&](const double t_out) {
+        hermite(frame_state, t_out, t_prev[0], U_prev[0], last_start_slope_valid ? &Udot[0] : nullptr, t_n, u_n, &f_n);
+        if (hybrid)
           pending_frames.push_back({t_out, frame_state});
-        });
+        else
+          save_frame(t_out, frame_state);
+      });
+      if (hybrid) {
         write_pending_frames(false);
         // The variables at t_n were extrapolated, and the explicit side moved: they changed, and with them the
         // defect of u'_n.
         if (t_n > front_before && explicit_side->front() != front_before) defect_stale = true;
-      } else
-        output_grid.advance_to(t_n, [&](const double t_out) {
-          hermite(frame_state, t_out, t_nm1, u_nm1, f_nm1_valid ? &f_nm1 : nullptr, t_n, u_n, &f_n);
-          save_frame(t_out, frame_state);
-        });
+      }
 
       if (assembler.requests_restarts()) {
         // needs_restart may switch the model's flow, which the frames up to t_n must not see.
@@ -974,6 +973,7 @@ namespace DiFfRG
             // With error control, the explicit side starts with a small step, so that its first step does not cross
             // the transient that usually follows a restart in one go.
             checkpoints.assign(1, {t_n, u_n, VectorType(), false});
+            explicit_side->evaluate(variable_point, t_n);
             explicit_side->restart(t_n, variable_point,
                                    expl.error_control ? std::max(expl.dt / 8., expl.minimal_dt) : expl.dt);
           }
@@ -1020,7 +1020,7 @@ namespace DiFfRG
         this->log.progress({.topic = progress_topics::timestep, .time = tc.get_t(), .minimum_verbosity = 1});
         const double t_before_attempt = tc.get_t();
         const double attempted_h = tc.get_dt();
-        tc.advance(dt_step);
+        tc.advance(attempt_step);
         const bool accepted = tc.get_t() > t_before_attempt;
         this->jacobian_diagnostics_state.finish_attempt(accepted, attempted_h);
         if (accepted)

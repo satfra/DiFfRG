@@ -9,7 +9,7 @@ namespace DiFfRG
   /**
    * @brief Proportional-integral step-size control from the solver's error measure.
    *
-   * With the error \f$E_n\f$ = `newton.get_error()` of the accepted step and the one before, \f$E_{n-1}\f$, the next
+   * With the error \f$E_n\f$ = `stepper.get_error()` of the accepted step and the one before, \f$E_{n-1}\f$, the next
    * step is \f$\Delta t_{n+1} = \Delta t_n / q\f$ with
    * \f[
    *   q = \frac{1}{0.9}\, \frac{E_n^{\beta_1}}{E_{n-1}^{\beta_2}}\,, \qquad \beta_1 = \frac{0.7}{p}\,, \quad
@@ -22,14 +22,15 @@ namespace DiFfRG
    * norm of its local error estimate; a step that throws (e.g. rejected with \f$E > 1\f$) is retried with a smaller
    * step.
    *
-   * @tparam NEWT the solver; must provide set_ignore_nonconv(bool) and get_error().
+   * @tparam Stepper see TC_Default.
    */
-  template <typename NEWT> class TC_PI : public TC_Default<NEWT>
+  template <typename Stepper> class TC_PI : public TC_Default<Stepper>
   {
   public:
-    using Base = TC_Default<NEWT>;
-    TC_PI(NEWT &newton_, unsigned int alg_order_, double t_, double max_t_, double dt_, double min_dt_, double max_dt_)
-        : Base(newton_, alg_order_, t_, max_t_, dt_, min_dt_, max_dt_)
+    using Base = TC_Default<Stepper>;
+    TC_PI(Stepper &stepper_, unsigned int alg_order_, double t_, double max_t_, double dt_, double min_dt_,
+          double max_dt_)
+        : Base(stepper_, alg_order_, t_, max_t_, dt_, min_dt_, max_dt_)
     {
       // Close to the PI defaults of OrdinaryDiffEq.jl, with a dead band [qsteady_min, qsteady_max] in which the
       // step size is kept.
@@ -52,12 +53,12 @@ namespace DiFfRG
     }
 
   protected:
-    using Base::t, Base::newton, Base::cur_dt, Base::sug_dt, Base::alg_order;
+    using Base::t, Base::stepper, Base::cur_dt, Base::sug_dt, Base::alg_order;
 
     /// Update q from the current error.
     void get_q()
     {
-      const double EEst = newton.get_error();
+      const double EEst = stepper.get_error();
       q11 = std::pow(EEst, beta1);
       q = q11 / std::pow(qold, beta2);
       q = std::max(1. / qmax, std::min(1. / qmin, q / gamma));
@@ -68,7 +69,7 @@ namespace DiFfRG
     {
       t += cur_dt;
 
-      const double EEst = newton.get_error();
+      const double EEst = stepper.get_error();
       get_q();
 
       if (q <= qsteady_max && q >= qsteady_min) q = 1.;

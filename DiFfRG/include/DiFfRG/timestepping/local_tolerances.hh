@@ -17,12 +17,11 @@ namespace DiFfRG
    * @brief Per-dof absolute tolerances for the implicit steppers, taken from AbstractAssembler::local_abs_tolerances.
    *
    * TimeStepperESDIRK re-reads them with init() before every step. IDA reads absolute tolerances only when it is
-   * (re)initialised. Model tolerances may depend on the state, so
-   * the stepper asks refresh_needed() at every restart check, from IDADriver::solver_should_restart: when some
-   * dof's tolerance differs from the one IDA uses by more than the factor
-   * /timestepping/implicit/local_tolerance_refresh, in either direction, the new set is adopted and IDA restarts warm
-   * (it keeps the last step size). Models should give tolerances that vary smoothly with the state, or every sign
-   * change of a scale forces a restart.
+   * (re)initialised, and model tolerances may depend on the state, so the IDA steppers ask refresh_needed() at every
+   * restart check, from IDADriver::solver_should_restart: when some dof's tolerance differs from the one in use by
+   * more than the factor /timestepping/implicit/local_tolerance_refresh, in either direction, the new set is adopted
+   * and IDA restarts warm (it keeps the last step size). Models should give tolerances that vary smoothly with the
+   * state, or every sign change of a scale forces a restart.
    */
   template <typename VectorType, typename SparseMatrixType, uint dim> class LocalAbsTolerances
   {
@@ -41,7 +40,7 @@ namespace DiFfRG
     }
 
     /**
-     * True if the tolerances for `solution` differ from the ones IDA uses by more than the refresh factor on some
+     * True if the tolerances for `solution` differ from the ones in use by more than the refresh factor on some
      * dof, tighter or looser; the new set is then adopted. The factor keeps small drifts from restarting IDA, which
      * drops it back to order 1 with a fresh Jacobian.
      */
@@ -63,7 +62,7 @@ namespace DiFfRG
       return drifted;
     }
 
-    /// The per-dof absolute tolerances IDA uses.
+    /// The per-dof absolute tolerances in use.
     VectorType &get() { return atol; }
     /// The smallest tolerance over all ranks (abs_tol if none are set).
     double min() const

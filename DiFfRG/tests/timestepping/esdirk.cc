@@ -229,7 +229,7 @@ TEST_CASE("ESDIRK solves the DG and KT test models", "[timestepping][esdirk]")
       {
         using Model = Testing::ModelConstant<dim>;
         REQUIRE(run<Model, DGDisc<Model>, DGAsm<Model>, TimeStepperESDIRK<DGAsm<Model>>>(
-            "test_esdirk_constant_" + method, precision, "jacobian_diagnostics.csv", esdirk_kind, {1.}, true, method));
+            "test_esdirk_constant_" + method, precision, "jacobian_diagnostics.csv", esdirk_kind, {1u}, true, method));
       }
       {
         using Model = Testing::ModelExp<dim>;
@@ -291,7 +291,9 @@ TEST_CASE("ESDIRK rejects invalid settings", "[timestepping][esdirk]")
   for (const char *coupling : {"lookahead", "ahead"}) {
     json::value bad_coupling = hybrid_explicit;
     bad_coupling.as_object()["coupling"] = coupling;
-    REQUIRE_THROWS_AS(attempt(hybrid_implicit, bad_coupling), std::invalid_argument);
+    REQUIRE_THROWS_WITH(attempt(hybrid_implicit, bad_coupling),
+                        Catch::Matchers::ContainsSubstring(std::string("\"") + coupling + "\"") &&
+                            Catch::Matchers::ContainsSubstring("choose half_step_ahead or trailing"));
   }
   json::value bad_method = hybrid_explicit;
   bad_method.as_object()["method"] = "euler";
@@ -335,8 +337,8 @@ TEST_CASE("ESDIRK output frames cost no evaluations of the variables' flow", "[t
 
 TEST_CASE("ESDIRK's step control fails after 10 steps forced to minimal_dt", "[timestepping][esdirk]")
 {
-  // Every step succeeds, but the first `bad_steps` report an error of 100, which shrinks the step fivefold each time
-  // and after 8 steps below minimal_dt; the steps after that report 1e-3.
+  // Every step succeeds, but the first `bad_steps` report an error of 100, which shrinks the step 4-5 fold each time,
+  // below minimal_dt after 8 steps; the steps after that report 1e-3.
   struct ErrorSource {
     double error = 0.;
     double get_error() const { return error; }

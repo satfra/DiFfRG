@@ -191,9 +191,12 @@
   `minimal_dt` of 1e-8 or smaller; the tutorials and examples now do.
 - **Breaking:** `/timestepping/explicit/coupling_mode` (int) is replaced by `/timestepping/explicit/coupling`
   (string), read by all hybrid steppers: `trailing` (was 0), `half_step_ahead` (was 1, the default) or `lookahead`
-  (was 2, IDA + ABM only). Unknown values throw instead of acting as 0, and so does the old key.
-  `TimeStepperSUNDIALS_IDA_BoostRK` implements only `trailing`, its default, and throws on anything else.
-  **Migration:** 0/1/2 → `"trailing"`/`"half_step_ahead"`/`"lookahead"`; with IDA + BoostRK delete the key.
+  (was 2, IDA + ABM only). Unknown values throw instead of acting as 0. The old key throws in every stepper that
+  reads `/timestepping/explicit`, the explicit ones included; parameter files written by
+  `--generate-parameter-file` before contain `coupling_mode = 1`. `TimeStepperSUNDIALS_IDA_BoostRK` implements only
+  `trailing`, its default, and throws on anything else. **Migration:** 0/1/2 →
+  `"trailing"`/`"half_step_ahead"`/`"lookahead"`; with IDA + BoostRK and with the purely explicit steppers delete
+  the key.
 - The ABM stepper of the variables (`TimeStepperBoostABM` and the ABM hybrids) evaluates the variables' flow less
   often after a start below its step size, i.e. after every model restart with error control, where the hybrids
   restart at an eighth of the step. The Runge-Kutta start steps now double while their error is below 1/64. A
@@ -361,9 +364,10 @@
   `TimeStepperESDIRK` with `/timestepping/implicit/esdirk_method` = `"trbdf2"` or `"euler"`, or better the default
   `"esdirk4"`. Results differ within the tolerance: TR-BDF2 now uses the embedded error estimate of Hosea & Shampine
   instead of the one of Bank et al., implicit Euler solves `m(u, (u - u_n)/h) + R(u) = 0` instead of
-  `m(u) - m(u_n) + h R(u) = 0` (the same for a mass linear in `du/dt`), and frames are interpolated by cubic Hermite
-  polynomials instead of linearly. In the Jacobian diagnostics, `stepper_kind` 3 and 4 are gone (ESDIRK is 5), and
-  `stage` is the index of the implicit ESDIRK stage, from 1; `ImplicitTimestepperStage` is removed.
+  `m(u) - m(u_n) + h R(u) = 0` (the same if `m = M du/dt` with `M` independent of `u`), and frames are interpolated
+  by cubic Hermite polynomials instead of linearly. In the Jacobian diagnostics, `stepper_kind` 3 and 4 are gone
+  (ESDIRK is 5), and `stage` is the index of the implicit ESDIRK stage, from 1; `ImplicitTimestepperStage` is
+  removed.
 
 
 ### Fixed
@@ -410,13 +414,14 @@
   2D KT app, 256² cells (263k potential DoFs), one thread for BLAS: raw potential alone 8.5 s -> 5.0 s on a new
   mesh and 0.73 s -> 0.16 s per output frame; EoM and raw potential together 16.8 s -> 5.1 s and 1.41 s -> 0.30 s.
 - `UMFPack` keeps its symbolic analysis (the fill-reducing ordering) while the pattern of nonzero matrix entries
-  stays the same and only refactorizes numerically; a TR-BDF2 run on ONfiniteT is 2-5% faster.
+  stays the same and only refactorizes numerically; on ONfiniteT this made the (since removed) TR-BDF2 stepper
+  2-5% faster.
 - The timesteppers report the duration of every linear solve, also of a direct solver, which reports no iteration
   count; before, UMFPACK solves were not reported at all. Progress durations are fractional milliseconds (they were
   truncated to whole ones, so every sub-millisecond callback read 0).
 - Starting a flow at `t_start > 0` now works with every stepper. SUNDIALS IDA labelled the initial
   frame t = 0 and applied its t = 0 special cases (stuck detection, error-dof monitor) to
-  `t_start`; and the IDA + BoostRK/ABM hybrids wrote no initial frame at all.
+  `t_start`, and the IDA + BoostRK/ABM hybrids wrote no initial frame at all.
 - The explicit steppers end exactly at `t_stop`: ExplicitEuler overshot by up to one step and
   returned the state of the step *before* the last one, BoostABM overshot whenever `t_stop - t_start`
   was not a multiple of `dt` (it now uses the largest equal step `<= dt`), and BoostRK's
