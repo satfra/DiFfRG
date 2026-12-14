@@ -396,6 +396,12 @@ namespace DiFfRG
     size_t size() const { return n; }
     /// Whether the assembler asked for @p t; a model may skip computing anything else.
     bool requested(const Term t) const { return internal::contains(m_terms, t); }
+    /// Whether the assembler reads the outputs of component @p c; a model may skip computing the others.
+    bool requested_component(const size_t c) const { return m_components[c]; }
+
+    /// Assembler side: read only the components set in @p mask (all by default). Kept across reinit().
+    void request_components(const std::array<bool, n_fe> &mask) { m_components = mask; }
+    const std::array<bool, n_fe> &requested_components() const { return m_components; }
 
     /// Flux \f$F_c\f$ in direction @p d at all points.
     PointSpan<NT> flux(const size_t c, const size_t d) { return column(flux_offset, c * dim + d, "flux"); }
@@ -450,6 +456,11 @@ namespace DiFfRG
 
     size_t n = 0;
     Term m_terms = Term::flux;
+    std::array<bool, n_fe> m_components = [] {
+      std::array<bool, n_fe> all;
+      all.fill(true);
+      return all;
+    }();
     size_t flux_offset = no_column, source_offset = no_column, diffusion_offset = no_column;
     std::vector<NT> data;
   };

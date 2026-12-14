@@ -7,6 +7,7 @@ add_subdirectory(FV)
 add_subdirectory(grid)
 add_subdirectory(data)
 add_subdirectory(coordinates)
+add_subdirectory(multimesh)
 
 # ##############################################################################
 # Tests

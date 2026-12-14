@@ -51,7 +51,7 @@
     },
     "implicit": {
       "dt": 1E-4,
-      "minimal_dt": 1E-4,
+      "minimal_dt": 1E-8,
       "maximal_dt": 1E-1,
       "abs_tol": 1E-13,
       "rel_tol": 1E-7

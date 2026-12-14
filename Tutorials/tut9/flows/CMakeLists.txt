@@ -1,4 +1,5 @@
-set(QMFlows_SOURCES 
+set(QMFlows_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/flows.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/Mesons/src/constructor.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/Mesons/src/CT_get.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/Mesons/src/CT_map_1.cc
@@ -6,8 +7,7 @@ set(QMFlows_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/V/src/CT_get.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/V/src/CT_map_points.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/V/src/AD_map_points.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/V/src/AD_get.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/flows.cc)
+    ${CMAKE_CURRENT_SOURCE_DIR}/V/src/AD_get.cc)
 
 find_package(NumTracer REQUIRED HINTS ~/.local/share/NumTracer)
 

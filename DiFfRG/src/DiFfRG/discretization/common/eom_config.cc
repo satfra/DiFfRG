@@ -37,6 +37,7 @@ namespace DiFfRG::Config
     patch_radius = config.get_double("/discretization/EoM_patch_radius", 7.);
     patch_direction = read_array("/discretization/EoM_patch_direction");
     patch_skip_layers = config.get_uint("/discretization/EoM_patch_skip_layers", 1);
+    cache_per_time = config.get_bool("/discretization/EoM_cache_per_time", false);
     if (config.contains("/discretization/EoM_patch_parity")) {
       const auto tree = static_cast<json::value>(config);
       const auto &rows = tree.at_pointer("/discretization/EoM_patch_parity").as_array();
@@ -63,7 +64,8 @@ namespace DiFfRG::Config
     "EoM_patch_radius": 7.0,
     "EoM_patch_direction": [],
     "EoM_patch_skip_layers": 1,
-    "EoM_patch_parity": []
+    "EoM_patch_parity": [],
+    "EoM_cache_per_time": false
   }}
 }})",
                        default_abs_tol, default_max_iter, default_armijo_coefficient, default_max_backtracks);

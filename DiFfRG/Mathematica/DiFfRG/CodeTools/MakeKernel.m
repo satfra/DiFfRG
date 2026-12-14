@@ -17,7 +17,9 @@ The option \"MapPoints\" (default False) additionally emits map_points(dest, arg
 The option \"Get\" (default True) emits get(dest, args...), the integral at one point. Set it to False for a flow that is only ever mapped: get() is compiled in a translation unit of its own, with its own copy of the whole kernel, so on a large GPU flow it costs as much compile time and memory as map() does.
 The lattice integrator \"Integrator\" -> \"DiFfRG::IntegratorLat\" with \"d\" -> 1..4 sums over the momenta of a periodic lattice; its \"IntegrationVariables\" are the momentum components {q0, ..., q(d-1)}, and the kernel must be even in every spatial component (and in q0 if q0_symmetric is set). It reads /integration/lattice/{N_t, N_s, a_t, a_s} and the optional q0_symmetric (default false) from the parameter file; d = 1 reads only N_t and a_t.
 The option \"SharedGrids\" lists groups of interpolator parameters that live on one coordinate grid, e.g. \"SharedGrids\" -> {{ZA, ZA3, ZA4}}. Lookups of a group with identical arguments then share the coordinate transform (one index(), then at() per interpolator). map() and map_points() check at run time that the group really shares one grid, in builds without NDEBUG or with DIFFRG_CHECK_SHARED_GRIDS.
-The option \"KernelTraits\" declares integrator traits on the emitted kernel class, as a list of names or name -> Boolean rules, e.g. \"KernelTraits\" -> {\"matsubara_finite_extent\"} or {\"matsubara_split\" -> True}. Each becomes a `static constexpr bool <name> = <value>;` member. \"MatsubaraEven\" stays a separate option because it carries a symbolic evenness check that a generic mechanism cannot.";
+The option \"KernelTraits\" declares integrator traits on the emitted kernel class, as a list of names or name -> Boolean rules, e.g. \"KernelTraits\" -> {\"matsubara_finite_extent\"} or {\"matsubara_split\" -> True}. Each becomes a `static constexpr bool <name> = <value>;` member. \"MatsubaraEven\" stays a separate option because it carries a symbolic evenness check that a generic mechanism cannot.
+The kernel class goes to kernel.hh, which declares kernel(), and the body of kernel() to kernel_impl.hh, which only the sources that evaluate the kernel (src/CT_*.cc, src/AD_*.cc) include; see SplitKernelHeader.
+The option \"KernelBodyGroups\" (default Automatic) emits the body of kernel() as groups of statements, each a function the compiler does not inline, so that the device compiler optimises several small functions instead of one large one: True always, Automatic for bodies above SplitKernelHeader's \"KernelBodyGroupThreshold\" (2 MB), False never. It cuts the compile time and memory of large kernels several times; on the GPU the grouped kernel runs up to ~8% slower, or faster for kernels that spill heavily.";
 
 MakeKernelGroup::usage = "MakeKernelGroup[{{kernelExpr1, constExpr1, \"output1\"}, {kernelExpr2, constExpr2, \"output2\"}, ...}, opts]
 Make one kernel that computes several integrals of the same loop at once, e.g. several projections of one diagram onto different tensor structures. The outputs share everything that is common to their integrands (lookups, propagators, subexpressions), which makes the group substantially cheaper than separate kernels. A member may also be given as {kernelExpr, \"output\"} (no constant).
@@ -51,6 +53,19 @@ MakeKernel::ctypedeprecated = "The option \"ctype\" is deprecated; use \"Compute
 
 MakeKernel::InvalidTrait = "KernelTraits entry `1` is not a C++ identifier optionally followed by -> True|False.";
 
+MakeKernel::UnknownOption = "Unknown option(s) `1`; Keys[Options[MakeKernel]] lists the known ones. A DiFfRG Mathematica package older than the C++ library does not know the library's newer options.";
+
+SplitKernelHeader::usage = "SplitKernelHeader[header] splits the text of a kernel header, a class template whose member functions are all defined in the class, into {kernelHeader, kernelImpl}, the texts of kernel.hh and kernel_impl.hh.
+kernel.hh keeps the complete class, with its traits, constant() and its private members, and only declares the other public static member functions. kernel_impl.hh includes kernel.hh and defines those out of the class. The flow's <Name>.hh and src/constructor.cc include kernel.hh only; the sources that evaluate the kernel (src/CT_*.cc, src/AD_*.cc) include kernel_impl.hh, so the kernel bodies are compiled only there.
+MakeKernel writes this layout. A generator that overwrites a flow's kernel.hh with its own class must write it in the same two files.
+With the option \"KernelBodyGroups\" -> True the body of every moved function is emitted as groups of consecutive statements of about \"KernelBodyGroupSize\" (default 600000) characters each, non-inlined member function templates of a struct that kernel.hh declares in the class; the function itself calls them in order. A body that fits one group stays one function. Automatic (the default) groups only bodies larger than \"KernelBodyGroupThreshold\" (default 2000000 characters); False groups none. Grouping cuts the compile time and memory of large bodies but makes the kernel slower on the GPU; see MakeKernel. A body whose top level the grouping does not understand (control flow, preprocessor lines, a return before the end) stays one function, with a message. MakeKernel passes its own \"KernelBodyGroups\"; SetOptions[SplitKernelHeader, ...] sets the sizes for it, and all three options for other generators that call SplitKernelHeader.";
+
+SplitKernelHeader::fallback = "Cannot split the kernel header (`1`); kernel.hh keeps every body and kernel_impl.hh only includes it.";
+
+SplitKernelHeader::nogroups = "The body of `1` stays one function: `2`.";
+
+SplitKernelHeader::badopt = "\"`1`\" -> `2`: must be `3`.";
+
 Begin["`Private`"]
 
 Needs["DiFfRG`CodeTools`Utils`"]
@@ -63,8 +78,7 @@ Needs["DiFfRG`CodeTools`TemplateParameterGeneration`"]
 
 Needs["DiFfRG`CodeTools`Regulator`"]
 
-(* "float" is the integrator value type of a single-precision kernel ("ComputeType" -> "float"); its AD
-   integrators differentiate in single precision as well. *)
+(* "float": single-precision kernel, AD in single precision too *)
 $ADReplacements = {"double" -> "autodiff::real", "DiFfRG::complex<double>" -> "cxreal", "float" -> "autodiff::Real<1, float>"};
 
 $AD2Replacements = {"double" -> "autodiff::Real<2, double>", "DiFfRG::complex<double>" -> "cxReal<2, double>", "float" -> "autodiff::Real<2, float>"};
@@ -97,7 +111,7 @@ KernelSpecQ[spec_Association] :=
 GetStandardKernelDefinitions[] :=
     $StandardKernelDefinitions
 
-(* "ctype" is the old name of "ComputeType"; an explicit ctype still wins so old scripts keep working. *)
+(* deprecated "ctype" overrides "ComputeType" *)
 resolveComputeType[spec_Association] :=
     Module[{s = spec},
         If[s["ctype"] =!= Automatic,
@@ -114,13 +128,11 @@ singlePrecisionQ[spec_Association] :=
 realType[spec_Association] :=
     If[singlePrecisionQ[spec], "float", "double"];
 
-(* map()/get() hand results back in double even when the integrator runs in float, so the
-   caller's double state vectors need no staging. *)
+(* map()/get() return double, also for a float integrator *)
 resultType[spec_Association] :=
     StringReplace[spec["ComputeType"], "float" -> "double"];
 
-(* Print the kernel's literals as float (0.5f, complex<float>) in single precision; a double
-   literal would silently promote the whole expression back to double. *)
+(* float literals in single precision: a double literal promotes the expression *)
 SetAttributes[withComputePrecision, HoldRest];
 
 withComputePrecision[spec_Association, body_] :=
@@ -128,11 +140,7 @@ withComputePrecision[spec_Association, body_] :=
         body
     ];
 
-(* Emit arbitrary integrator traits as class members. The traits are what the finite-T
-   integrator branches on (matsubara_even, matsubara_finite_extent, matsubara_split), and a
-   `requires { requires K::trait; }` detector reads FALSE for anything it cannot see -- a
-   substitution failure, not an error. So a mistyped name is silently a disabled trait and a
-   wrong right-hand side with no diagnostic; validate the name here instead. *)
+(* Integrator traits as class members. The C++ detectors read false for a misspelled trait, so validate here. *)
 kernelTraitMembers[traits_] :=
     Module[{list, entries},
         list =
@@ -166,8 +174,602 @@ kernelTraitMembers[traits_] :=
 
 (* Internal functions added here with Internal`*::usage *)
 
-(* Parameters of a map_points() method: the destination array, then every argument as a PointArg,
-   so the caller decides per call which arguments vary between points. *)
+(* ---- kernel.hh / kernel_impl.hh ----
+   kernel.hh keeps the complete class; the bodies the integrator calls move to kernel_impl.hh, which only the
+   evaluating sources include. Text-based: comments, preprocessor lines and literals are single tokens, bodies
+   are skipped by brace depth. *)
+
+$cppTokenRx = RegularExpression["(?m)^[ \\t]*#(?:[^\\n\\\\]|\\\\[\\s\\S])*|//[^\\n]*|/\\*[\\s\\S]*?\\*/|\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'|[{};]"];
+
+$cppCommentRx = RegularExpression["//[^\\n]*|/\\*[\\s\\S]*?\\*/"];
+
+$accessLabelRx = RegularExpression["\\b(public|private|protected)\\s*:(?!:)"];
+
+$kernelImplStub = "#pragma once\n\n#include \"kernel.hh\"\n";
+
+(* s without its (nested) parenthesised groups and angle brackets *)
+stripNested[s_String] :=
+    FixedPoint[StringReplace[#, {RegularExpression["\\([^()]*\\)"] -> "", RegularExpression["<[^<>]*>"] -> ""}]&, s];
+
+(* the position of the bracket closing the one at position `open` of s *)
+matchingBracket[s_String, open_Integer, {l_String, r_String}] :=
+    Module[{chars = Characters[s], depth = 0, i},
+        For[i = open, i <= Length[chars], i++,
+            Which[chars[[i]] === l, depth++, chars[[i]] === r, depth--];
+            If[depth == 0, Return[i, Module]]
+        ];
+        None
+    ];
+
+(* {the leading `template<...>` heads of a function header, the rest} *)
+splitTemplateHeads[header_String] :=
+    Module[{heads = "", rest = StringTrim[header], end},
+        While[StringStartsQ[rest, RegularExpression["template\\s*<"]],
+            end = matchingBracket[rest, First @ First @ StringPosition[rest, "<", 1], {"<", ">"}];
+            heads = heads <> StringTake[rest, end] <> "\n";
+            rest = StringTrim[StringDrop[rest, end]]
+        ];
+        {heads, rest}
+    ];
+
+(* {the position of the name of function `name` in its header `rest` (without template heads), the text of
+   its parameter list} *)
+parameterList[rest_String, name_String] :=
+    Module[{namePos, open},
+        namePos = First @ First @ StringPosition[rest, RegularExpression["\\b" <> name <> "\\s*\\("], 1];
+        open = namePos - 1 + First @ First @ StringPosition[StringDrop[rest, namePos - 1], "(", 1];
+        {namePos, StringTake[rest, {open + 1, matchingBracket[rest, open, {"(", ")"}] - 1}]}
+    ];
+
+(* keep the implicit inline of an in-class definition *)
+inlineQ[header_String] :=
+    StringContainsQ[header, RegularExpression["\\binline\\b|KOKKOS_INLINE_FUNCTION|KOKKOS_FORCEINLINE_FUNCTION|__forceinline__"]];
+
+(* a definition without the class's indentation *)
+unindent[text_String, indent_String] :=
+    If[indent === "", text, StringReplace[text, "\n" <> indent -> "\n"]];
+
+(* <|"Declaration", "Definition", ...|> of member `fn` of class template `cls` (e.g. V_kernel<_Regulator>), or
+   None if it stays in the class: constant() (provides_constant reads its return type), private helpers,
+   constexpr functions, and headers with default arguments, requires clauses, attributes or preprocessor lines. *)
+splitMember[fn_Association, cls_String, classHead_String] :=
+    Module[{header, heads, rest, name, namePos, parameters, specifiers, def},
+        header = StringTrim[StringReplace[fn["Header"], $cppCommentRx -> ""]];
+        {heads, rest} = splitTemplateHeads[header];
+        name = First[StringCases[rest, RegularExpression["([A-Za-z_]\\w*)\\s*\\("] -> "$1", 1], None];
+        If[name === None || name === "constant" || fn["Access"] =!= "public" ||
+            !StringContainsQ[rest, RegularExpression["\\bstatic\\b"]] ||
+            StringContainsQ[header, RegularExpression["\\b(?:constexpr|consteval|requires|virtual|friend|operator|decltype|__attribute__|__declspec|__launch_bounds__)\\b|\\[\\[|(?m)^\\s*#"]] ||
+            (* a default template argument: an `=` outside the brackets nested in a template head *)
+            StringContainsQ[stripNested[StringReplace[heads, RegularExpression["template\\s*<"] -> "("]], "="],
+            Return[None, Module]
+        ];
+        {namePos, parameters} = parameterList[rest, name];
+        (* a default argument *)
+        If[StringContainsQ[stripNested[parameters], "="],
+            Return[None, Module]
+        ];
+        specifiers = StringTrim[StringReplace[StringTake[rest, namePos - 1], RegularExpression["\\bstatic\\b\\s*"] -> "", 1]];
+        def = classHead <> "\n" <> heads <> If[inlineQ[rest], "", "inline "] <> specifiers <> " " <> cls <> "::" <> StringDrop[rest, namePos - 1] <> "\n";
+        <|
+            (* comments in the header, e.g. a closing `// clang-format on`, stay in kernel.hh after the declaration *)
+            "Declaration" -> StringReplace[heads, "\n" -> "\n" <> fn["Indent"]] <> If[inlineQ[rest], rest, StringReplace[rest, RegularExpression["\\bstatic\\b"] -> "static inline", 1]] <> ";" <>
+                StringJoin[Map["\n" <> fn["Indent"] <> #&, StringCases[fn["Header"], $cppCommentRx]]],
+            "Definition" -> unindent[def <> fn["Body"], fn["Indent"]],
+            (* for groupMember *)
+            "Name" -> name, "Rest" -> rest, "Heads" -> heads, "DefinitionHead" -> def
+        |>
+    ];
+
+splitFailure[header_String, reason_String] :=
+    (
+        Message[SplitKernelHeader::fallback, reason];
+        {header, $kernelImplStub}
+    );
+
+(* ---- kernel body groups ----
+   nvcc's compile time and memory grow faster than the function size, so a large body is split into groups of
+   consecutive top-level statements, noinline member function templates of a nested struct, called in order.
+   Argument types are template parameters, not auto: cudafe++ 12.x crashes on a local struct returned from a
+   function with auto parameters. Values for later groups are returned in a struct, passed on by const
+   reference. Parameters are separate references (they stay in registers); non-const locals are passed by
+   value and returned, not written through a reference. Arrays without initialiser are declared in the
+   function and passed by reference, or in the one group that uses them. Using-directives, constexpr
+   declarations and references to parameters are repeated.
+   Unsupported top level (control flow, preprocessor lines, early return) or a single group: one function.
+   Groups share no subexpressions, which costs runtime; below ~2 MB grouping saves no compile time. *)
+
+$cppBlankRx = RegularExpression["//[^\\n]*|/\\*[\\s\\S]*?\\*/|\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'"];
+
+(* builtin types: a parameter declarator ending in one of these is unnamed *)
+$cppTypeNames = {"bool", "char", "short", "int", "long", "float", "double", "void", "signed", "unsigned", "auto", "size_t"};
+
+(* identifiers a statement may refer to: not after `.`, `->` or `::` *)
+$cppUseRx = RegularExpression["(?<![\\w.])(?<!->)(?<!::)[A-Za-z_]\\w*"];
+
+(* Top-level statements of a body (character codes `c`, comments and literals blanked): the end position of
+   each statement, 0, then the positions of top-level commas. {-1} on unmatched brackets or trailing text. *)
+scanStatements =
+    Compile[{{c, _Integer, 1}},
+        Module[{depth = 0, started = 0, block = 0, x = 0, ends = Internal`Bag[Most[{0}]], commas = Internal`Bag[Most[{0}]]},
+            Do[
+                x = c[[i]];
+                If[x != 32 && x != 9 && x != 10 && x != 13,
+                    If[started == 0,
+                        started = 1;
+                        block = Boole[x == 123]
+                    ];
+                    Which[
+                        x == 40 || x == 91 || x == 123,
+                            depth++
+                        ,
+                        x == 41 || x == 93 || x == 125,
+                            depth--;
+                            If[depth < 0,
+                                Return[{-1}]
+                            ];
+                            If[depth == 0 && block == 1,
+                                Internal`StuffBag[ends, i];
+                                started = 0
+                            ]
+                        ,
+                        x == 59 && depth == 0,
+                            Internal`StuffBag[ends, i];
+                            started = 0
+                        ,
+                        x == 44 && depth == 0,
+                            Internal`StuffBag[commas, i]
+                    ]
+                ]
+                ,
+                {i, Length[c]}
+            ];
+            If[started == 1 || depth != 0,
+                {-1}
+                ,
+                Join[Internal`BagPart[ends, All], {0}, Internal`BagPart[commas, All]]
+            ]
+        ]
+    ];
+
+(* Kind of a blanked top-level statement `b`: <|"Kind" -> "Using"|"Alias"|"Decl"|"Expr"|"Block"|"Return", ...|>,
+   or a String with the reason it is unsupported. "Decl" adds "Name", "Ref", "Array", "Constexpr", "Const" and
+   "HeadEnd" (position of the terminator `=`, `{`, `[`, `(` or `;`). *)
+classifyStatement[b_String] :=
+    Module[{s = StringTrim[b], attrs, toks, depth = 0, head = {}, term = None, name, before, pos},
+        Which[
+            StringStartsQ[s, "{"], Return[<|"Kind" -> "Block"|>, Module],
+            StringStartsQ[s, RegularExpression["return\\b"]], Return[<|"Kind" -> "Return"|>, Module],
+            StringStartsQ[s, RegularExpression["using\\s+namespace\\b|using\\s+[\\w:]+\\s*;"]], Return[<|"Kind" -> "Using"|>, Module],
+            StringStartsQ[s, RegularExpression["using\\s+[A-Za-z_]\\w*\\s*="]],
+                Return[<|"Kind" -> "Alias", "Name" -> First @ StringCases[s, RegularExpression["^using\\s+([A-Za-z_]\\w*)"] -> "$1"]|>, Module],
+            StringStartsQ[s, RegularExpression["(?:if|else|for|while|do|switch|case|default|try|catch|goto|break|continue|co_return|co_yield|throw|asm|typedef|template|static|thread_local|extern|struct|class|union|enum|namespace)\\b|[A-Za-z_]\\w*\\s*:(?!:)"]],
+                Return["a statement other than a declaration or an expression", Module]
+        ];
+        attrs = First[StringCases[s, RegularExpression["^(?:\\[\\[[^\\[\\]]*\\]\\]\\s*)+"], 1], ""];
+        toks = StringCases[StringTake[StringDrop[s, StringLength[attrs]], UpTo[2000]], RegularExpression["[A-Za-z_]\\w*|::|->|\\d[\\w.']*|\\S"]];
+        (* the tokens up to the first `=`, `{`, `[`, `(` or `;` outside angle brackets, with their depth in them *)
+        Do[
+            Which[
+                depth == 0 && MemberQ[{"=", "{", "[", "(", ";"}, t], term = t; Break[],
+                t === "<", depth++,
+                t === ">" && depth > 0, depth--
+            ];
+            AppendTo[head, {t, depth}]
+            ,
+            {t, toks}
+        ];
+        If[term === None,
+            Return[If[StringLength[s] > 2000, "a statement whose start cannot be read", <|"Kind" -> "Expr"|>], Module]
+        ];
+        (* a type, then the name: outside angle brackets only names, `::`, `&` and `*`, and no `::` before the name *)
+        name = If[head === {}, "", head[[-1, 1]]];
+        before = Select[Most[head], #[[2]] == 0 && #[[1]] =!= ">"&][[All, 1]];
+        If[Length[head] < 2 || !StringMatchQ[name, RegularExpression["[A-Za-z_]\\w*"]] || MemberQ[{"const", "auto", "volatile"}, name] ||
+                head[[-2, 1]] === "::" || !AllTrue[before, StringMatchQ[#, RegularExpression["[A-Za-z_]\\w*|::|&|\\*"]]&],
+            (* `auto [a, b] = ...` declares names this does not see *)
+            If[term === "[" && MemberQ[{"auto", "&"}, name], Return["a structured binding", Module]];
+            Return[<|"Kind" -> "Expr"|>, Module]
+        ];
+        pos = StringPosition[b, RegularExpression["\\b" <> name <> "\\s*\\" <> term], 1];
+        If[pos === {}, Return["a statement whose start cannot be read", Module]];
+        <|"Kind" -> "Decl", "Name" -> name, "Ref" -> MemberQ[before, "&"], "Array" -> term === "[", "Constexpr" -> MemberQ[before, "constexpr"],
+          "Const" -> MemberQ[before, "const"], "HeadEnd" -> pos[[1, 2]]|>
+    ];
+
+(* parameter names of function `name` in header `rest`; $Failed for a parameter pack or a parameter without a plain
+   name (unnamed, array, function pointer). `typeNames`: template parameters of the function, which are types *)
+functionParameterNames[rest_String, name_String, typeNames_List] :=
+    Module[{list, parts = {}, depth = 0, start = 1, chars, names},
+        list = Last @ parameterList[rest, name];
+        If[StringContainsQ[list, "..."], Return[$Failed, Module]];
+        If[StringTrim[list] === "", Return[{}, Module]];
+        chars = Characters[list];
+        Do[
+            Which[
+                MemberQ[{"(", "<", "[", "{"}, chars[[i]]], depth++,
+                MemberQ[{")", ">", "]", "}"}, chars[[i]]], depth--,
+                chars[[i]] === "," && depth == 0, AppendTo[parts, StringTake[list, {start, i - 1}]]; start = i + 1
+            ]
+            ,
+            {i, Length[chars]}
+        ];
+        AppendTo[parts, StringDrop[list, start - 1]];
+        (* a name follows the type after a blank, & or *; an unnamed parameter ends in its type *)
+        names = Map[First[StringCases[StringTrim[#], RegularExpression["[\\s&*]([A-Za-z_]\\w*)$"] -> "$1"], $Failed]&, parts];
+        If[MemberQ[names, $Failed] || IntersectingQ[names, Join[$cppTypeNames, typeNames]], $Failed, names]
+    ];
+
+(* `body` of member `name` in groups: <|"StructDefinition", "Body"|>; None for a single group; a String with the
+   reason if it cannot be grouped. `size`: characters per group; `p`: prefix that starts no identifier in the header. *)
+groupBody[body_String, name_String, rest_String, fnTemplateParams_List, cls_String, classHead_String, structName_String, p_String, size_Integer] :=
+    Catch[
+        Module[{decorator = If[StringContainsQ[rest, RegularExpression["\\bKOKKOS_\\w*FUNCTION\\b|__device__"]], "KOKKOS_FUNCTION ", ""], fail, indent,
+                inner, blanked, scan, ends, commas, texts, blanks, info, kinds, n, params, uses, locals = <||>, isParam,
+                replicated = {}, isReplicated, hoisted, usings, flow, groups = {}, cur = {}, curSize = 0, groupOf = <||>, origin,
+                closure, needs, imports, aliasQ, mutableQ, holders, source, exports, member = <||>, sources, arguments, binding, parameter, argument, call},
+            fail[reason_] := Throw[reason, groupBody];
+            (* statements inside a group are indented by one more level *)
+            indent[t_] := StringReplace[StringJoin[t], "\n" -> "\n  "];
+            inner = StringTake[body, {2, -2}];
+            blanked = StringReplace[inner, s : $cppBlankRx :> StringRepeat[" ", StringLength[s]]];
+            If[StringContainsQ[blanked, RegularExpression["(?m)^[ \\t]*#"]], fail["a preprocessor line in the body"]];
+            scan = scanStatements[ToCharacterCode[blanked]];
+            If[scan === {-1}, fail["unbalanced brackets or an unterminated statement"]];
+            ends = TakeWhile[scan, # > 0&];
+            commas = Rest[DropWhile[scan, # > 0&]];
+            n = Length[ends];
+            If[n === 0, fail["an empty body"]];
+            (* every statement with the comments in front of it; those after the last one go with it *)
+            texts = StringTake[inner, Transpose[{Prepend[Most[ends] + 1, 1], ReplacePart[ends, -1 -> StringLength[inner]]}]];
+            texts[[-1]] = StringReplace[texts[[-1]], RegularExpression["\\s+$"] -> ""];
+            blanks = StringTake[blanked, Transpose[{Prepend[Most[ends] + 1, 1], ends}]];
+            info = classifyStatement /@ blanks;
+            Scan[If[StringQ[#], fail[#]]&, info];
+            kinds = info[[All, "Kind"]];
+            If[Last[kinds] =!= "Return" && !StringContainsQ[rest, RegularExpression["^[^(]*\\bvoid\\b"]], fail["no return statement at the end"]];
+            If[AnyTrue[Most[blanks], StringContainsQ[#, RegularExpression["\\breturn\\b"]]&], fail["a return before the end of the body"]];
+            usings = Range[LengthWhile[kinds, # === "Using"&]];
+            If[MemberQ[Drop[kinds, Length[usings]], "Using"], fail["a using-directive after the first statement"]];
+            (* a second declarator, `T a = x, b = y;` *)
+            Do[
+                If[kinds[[k]] === "Decl",
+                    With[{start = If[k === 1, 0, ends[[k - 1]]]},
+                        If[AnyTrue[commas, start + info[[k, "HeadEnd"]] < # < ends[[k]]&], fail["a declaration of several names"]]
+                    ]
+                ]
+                ,
+                {k, n}
+            ];
+            params = functionParameterNames[rest, name, fnTemplateParams];
+            If[params === $Failed, fail["a parameter pack, or a parameter that is unnamed, an array or a function pointer"]];
+            isParam = AssociationThread[params -> True];
+            uses = StringCases[blanks, $cppUseRx];
+            If[IntersectingQ[fnTemplateParams, DeleteDuplicates[Flatten[uses]]], fail["the body names a template parameter of the function"]];
+            Do[
+                If[MemberQ[{"Decl", "Alias"}, kinds[[k]]],
+                    If[KeyExistsQ[locals, info[[k, "Name"]]] || KeyExistsQ[isParam, info[[k, "Name"]]], fail["a name declared twice"]];
+                    locals[info[[k, "Name"]]] = k
+                ]
+                ,
+                {k, n}
+            ];
+            (* only locals and parameters matter, and a statement does not read the name it declares *)
+            uses = MapThread[DeleteCases[Select[DeleteDuplicates[#1], KeyExistsQ[locals, #] || KeyExistsQ[isParam, #]&], Lookup[#2, "Name", None]]&, {uses, info}];
+            (* repeated where used: constexpr declarations and references initialised from parameters *)
+            Do[
+                If[kinds[[k]] === "Decl" && (info[[k, "Constexpr"]] || info[[k, "Ref"]]) && !info[[k, "Array"]] &&
+                        AllTrue[uses[[k]], KeyExistsQ[isParam, #] || MemberQ[replicated, locals[#]]&],
+                    AppendTo[replicated, k]
+                ]
+                ,
+                {k, n}
+            ];
+            isReplicated = AssociationThread[replicated -> True];
+            (* declared in the function: arrays without initialiser *)
+            hoisted = Select[Range[n], kinds[[#]] === "Decl" && info[[#, "Array"]] && !info[[#, "Constexpr"]] &&
+                StringMatchQ[StringDrop[blanks[[#]], info[[#, "HeadEnd"]]], RegularExpression["[^;{}]*\\]\\s*;\\s*"]] &&
+                AllTrue[uses[[#]], Function[u, KeyExistsQ[isParam, u] || KeyExistsQ[isReplicated, locals[u]]]]&];
+            flow = Complement[Range[n], usings, replicated, hoisted];
+            (* consecutive statements, up to `size` characters per group *)
+            Do[
+                If[curSize > 0 && curSize + StringLength[texts[[k]]] > size,
+                    AppendTo[groups, cur];
+                    {cur, curSize} = {{}, 0}
+                ];
+                AppendTo[cur, k];
+                curSize += StringLength[texts[[k]]]
+                ,
+                {k, flow}
+            ];
+            AppendTo[groups, cur];
+            (* one group would only add a call *)
+            If[Length[groups] === 1, Throw[None, groupBody]];
+            Do[groupOf[k] = g, {g, Length[groups]}, {k, groups[[g]]}];
+            (* an array used by one group only is declared there *)
+            Module[{private = Select[hoisted, Length[Union[groupOf /@ Select[flow, Function[k, MemberQ[uses[[k]], info[[#, "Name"]]]]]]] <= 1&]},
+                hoisted = Complement[hoisted, private];
+                replicated = Union[replicated, private];
+                isReplicated = AssociationThread[replicated -> True]
+            ];
+            (* origin of a name: "P" (parameter or function array), "R" (repeated) or its group *)
+            origin = Association @ Join[Thread[params -> "P"],
+                KeyValueMap[#1 -> Which[MemberQ[hoisted, #2], "P", KeyExistsQ[isReplicated, #2], "R", True, groupOf[#2]]&, locals]];
+            (* with the repeated declarations they need *)
+            closure[names_List] :=
+                FixedPoint[DeleteDuplicates[Join[#, Flatten[uses[[locals /@ Select[#, origin[#] === "R"&]]]]]]&, names];
+            needs = Map[closure[DeleteDuplicates[Flatten[uses[[#]]]]]&, groups];
+            (* a name declared in a later group is not the local it names here, e.g. one declared in a block *)
+            imports = MapIndexed[Function[{names, g}, Select[names, origin[#] === "P" || (IntegerQ[origin[#]] && origin[#] < First[g])&]], needs];
+            aliasQ[u_] := origin[u] =!= "P" && kinds[[locals[u]]] === "Alias";
+            (* non-const locals (accumulators): copied in, returned if a later group reads them *)
+            mutableQ[u_] := origin[u] =!= "P" && kinds[[locals[u]]] === "Decl" && !info[[locals[u], "Const"]] && !info[[locals[u], "Constexpr"]];
+            holders[u_] := Prepend[Select[Range[Length[groups]], MemberQ[imports[[#]], u]&], origin[u]];
+            (* the group whose result holds the value of `u` that group g reads *)
+            source[u_, g_] := If[mutableQ[u], Max[Select[holders[u], # < g&]], origin[u]];
+            exports = Table[
+                Select[SortBy[Keys[locals], locals], Function[u, origin[u] =!= "P" && origin[u] =!= "R" &&
+                    (origin[u] === g || (mutableQ[u] && MemberQ[imports[[g]], u])) &&
+                    AnyTrue[Range[g + 1, Length[groups]], MemberQ[imports[[#]], u] && source[u, #] === g&]]]
+                ,
+                {g, Length[groups]}
+            ];
+            If[AnyTrue[Flatten[exports], info[[locals[#], "Ref"]] || info[[locals[#], "Array"]]&],
+                fail["a later group reads a reference or an array declared in the body"]];
+            (* members of the returned structs: values _v0, _v1, ..., types _t0, ... *)
+            Do[
+                MapIndexed[(member[{g, #1}] = p <> "v" <> ToString[First[#2] - 1])&, Select[exports[[g]], !aliasQ[#]&]];
+                MapIndexed[(member[{g, #1}] = p <> "t" <> ToString[First[#2] - 1])&, Select[exports[[g]], aliasQ]]
+                ,
+                {g, Length[groups]}
+            ];
+            (* the groups whose returned structs group g reads: template parameters of the group *)
+            sources = Table[Union[Cases[origin /@ Select[imports[[g]], !mutableQ[#]&], _Integer]], {g, Length[groups]}];
+            (* separate arguments: parameters, then function arrays and non-const locals in declaration order *)
+            arguments = Map[SortBy[Select[#, origin[#] === "P" || mutableQ[#]&], If[KeyExistsQ[isParam, #], {0, First @ FirstPosition[params, #]}, {1, locals[#]}]&]&, imports];
+            binding[u_] := If[aliasQ[u],
+                "using " <> u <> " = typename " <> p <> "R" <> ToString[origin[u]] <> "::" <> member[{origin[u], u}] <> ";",
+                "auto &" <> u <> " = " <> p <> "r" <> ToString[origin[u]] <> "." <> member[{origin[u], u}] <> ";"];
+            parameter[u_, i_] := p <> "A" <> ToString[i] <> If[mutableQ[u], " ", " &"] <> u;
+            argument[u_, g_] := If[origin[u] === "P", u, p <> "r" <> ToString[source[u, g]] <> "." <> member[{source[u, g], u}]];
+            call[g_] := structName <> "::" <> p <> ToString[g] <> "(" <>
+                StringRiffle[Join[Map[argument[#, g]&, arguments[[g]]], Map[p <> "r" <> ToString[#]&, sources[[g]]]], ", "] <> ");";
+            <|
+                "StructDefinition" ->
+                    StringJoin[
+                        classHead, "\nstruct ", cls, "::", structName, "\n{",
+                        Table[
+                            With[{values = Select[exports[[g]], !aliasQ[#]&], types = Select[exports[[g]], aliasQ]},
+                                {
+                                    If[sources[[g]] === {} && arguments[[g]] === {},
+                                        "\n",
+                                        {"\n  template <", StringRiffle[Join[Map["typename " <> p <> "R" <> ToString[#]&, sources[[g]]], Table["typename " <> p <> "A" <> ToString[i], {i, 0, Length[arguments[[g]]] - 1}]], ", "], ">\n"}
+                                    ],
+                                    "  static __attribute__((noinline)) ", decorator, "auto ", p, ToString[g], "(",
+                                    StringRiffle[Join[MapIndexed[parameter[#1, First[#2] - 1]&, arguments[[g]]], Map["const " <> p <> "R" <> # <> " &" <> p <> "r" <> #&, ToString /@ sources[[g]]]], ", "], ")\n  {",
+                                    indent[texts[[usings]]],
+                                    Map["\n    " <> binding[#]&, SortBy[Select[imports[[g]], IntegerQ[origin[#]] && !mutableQ[#]&], locals]],
+                                    indent[texts[[Sort[Select[locals /@ needs[[g]], KeyExistsQ[isReplicated, #]&]]]]],
+                                    indent[texts[[groups[[g]]]]],
+                                    If[exports[[g]] === {},
+                                        ""
+                                        ,
+                                        {
+                                            "\n    struct ", p, "res\n    {",
+                                            Map["\n      decltype(" <> # <> ") " <> member[{g, #}] <> ";"&, values],
+                                            Map["\n      using " <> member[{g, #}] <> " = " <> # <> ";"&, types],
+                                            "\n    };\n    return ", p, "res{", StringRiffle[values, ", "], "};"
+                                        }
+                                    ],
+                                    "\n  }\n"
+                                }
+                            ]
+                            ,
+                            {g, Length[groups]}
+                        ],
+                        "};"
+                    ],
+                "Body" ->
+                    StringJoin[
+                        "{",
+                        texts[[usings]],
+                        texts[[Sort[Select[locals /@ closure[DeleteDuplicates[Flatten[uses[[hoisted]]]]], KeyExistsQ[isReplicated, #]&]]]],
+                        texts[[hoisted]],
+                        Table[
+                            "\n  " <> Which[
+                                g === Length[groups] && Last[kinds] === "Return", "return " <> call[g],
+                                exports[[g]] =!= {}, "auto " <> p <> "r" <> ToString[g] <> " = " <> call[g],
+                                True, call[g]
+                            ]
+                            ,
+                            {g, Length[groups]}
+                        ],
+                        "\n}"
+                    ]
+            |>
+        ]
+        ,
+        groupBody
+    ];
+
+(* group the body of `member` if `mode` is True, or Automatic above the threshold; `count` numbers overloads *)
+groupMember[member_Association, cls_String, classHead_String, prefix_String, count_Integer, {mode_, threshold_, size_}] :=
+    Module[{split = member["Split"], structName, grouped},
+        If[mode === False || (mode =!= True && StringLength[member["Body"]] <= threshold),
+            Return[member, Module]
+        ];
+        structName = prefix <> "_" <> split["Name"] <> If[count > 1, "_" <> ToString[count], ""];
+        grouped = groupBody[unindent[member["Body"], member["Indent"]], split["Name"], split["Rest"],
+            StringCases[split["Heads"], RegularExpression["([A-Za-z_]\\w*)\\s*(?=[,>=])"] -> "$1"], cls, classHead, structName, prefix, size];
+        If[StringQ[grouped], Message[SplitKernelHeader::nogroups, split["Name"], grouped]];
+        If[!AssociationQ[grouped], Return[member, Module]];
+        Append[member, "Split" -> Join[split, <|
+            "Declaration" -> "struct " <> structName <> ";\n" <> member["Indent"] <> split["Declaration"],
+            "Definition" -> grouped["StructDefinition"] <> "\n\n" <> unindent[split["DefinitionHead"], member["Indent"]] <> grouped["Body"]|>]]
+    ];
+
+Options[SplitKernelHeader] = {"KernelBodyGroups" -> Automatic, "KernelBodyGroupThreshold" -> 2000000, "KernelBodyGroupSize" -> 600000};
+
+SplitKernelHeader[header_String, opts : OptionsPattern[]] :=
+    Module[{spans, kinds, delta, depthAfter, depthBefore, level, classMatch, classHead, classArgs, cls, isStruct, open, close,
+            d0, stack = {}, namespaces, parenBalance, functionHeaderQ, access, items = {}, record, start, mode = "scan",
+            bodyOpen, members, moved, conditionalQ, impl, groupSpec, prefix = "_kg", counts = <||>},
+        spans = StringPosition[header, $cppTokenRx, Overlaps -> False];
+        kinds = Replace[StringTake[header, spans], {"{" -> 1, "}" -> -1, ";" -> 0, _ -> 2}, {1}];
+        delta = Replace[kinds, 2 -> 0, {1}];
+        depthAfter = Accumulate[delta];
+        depthBefore = depthAfter - delta;
+        (* the depth a token is at; a closing brace is at the depth it returns to *)
+        level = depthBefore - (1 - Unitize[kinds + 1]);
+        classMatch = StringPosition[header, RegularExpression["template\\s*<[^{};]*>\\s*(?:class|struct)\\s+[A-Za-z_]\\w*"]];
+        If[Length[classMatch] =!= 1,
+            Return[splitFailure[header, ToString[Length[classMatch]] <> " class templates"], Module]
+        ];
+        {classHead, classArgs, isStruct, cls} =
+            First @ StringCases[StringTake[header, First[classMatch]],
+                RegularExpression["(template\\s*<([^{};]*)>)\\s*(class|struct)\\s+([A-Za-z_]\\w*)"] :> {"$1", "$2", "$3" === "struct", "$4"}];
+        cls = cls <> "<" <> StringRiffle[Map[Last[StringCases[#, RegularExpression["[A-Za-z_]\\w*"]]]&, StringSplit[classArgs, ","]], ", "] <> ">";
+        open = SelectFirst[Range[Length[spans]], spans[[#, 1]] > classMatch[[1, 2]] && kinds[[#]] === 1&, None];
+        If[open === None, Return[splitFailure[header, "no class body"], Module]];
+        d0 = depthBefore[[open]];
+        close = SelectFirst[Range[open + 1, Length[spans]], kinds[[#]] === -1 && depthAfter[[#]] === d0&, None];
+        If[close === None, Return[splitFailure[header, "unbalanced braces"], Module]];
+        (* the namespaces around the class: the definitions go into them as well *)
+        Do[
+            Switch[kinds[[i]], 1, AppendTo[stack, i], -1, stack = Most[stack]],
+            {i, open - 1}
+        ];
+        namespaces =
+            Map[
+                StringCases[StringTake[header, {If[# === 1, 1, spans[[# - 1, 2]] + 1], spans[[#, 1]] - 1}],
+                    RegularExpression["namespace\\s+([A-Za-z_][\\w:]*)\\s*$"] -> "$1"]&
+                ,
+                stack
+            ];
+        If[!AllTrue[namespaces, Length[#] === 1&],
+            Return[splitFailure[header, "the class is not at namespace scope"], Module]
+        ];
+        namespaces = Flatten[namespaces];
+        (* the members, from the tokens at class level *)
+        parenBalance[a_, b_] :=
+            With[{s = StringReplace[StringTake[header, {a, b}], $cppCommentRx -> ""]},
+                StringCount[s, "("] - StringCount[s, ")"]
+            ];
+        functionHeaderQ[a_, b_] :=
+            With[{s = StringReplace[StringTake[header, {a, b}], $cppCommentRx -> ""]},
+                StringContainsQ[s, "("] && StringFreeQ[stripNested[s], "="]
+            ];
+        access = If[isStruct, "public", "private"];
+        record[kind_, a_, b_, extra_ : <||>] :=
+            AppendTo[items, Join[<|"Kind" -> kind, "Span" -> {a, b}, "Access" -> access|>, extra]];
+        start = spans[[open, 2]] + 1;
+        Do[
+            With[{a = spans[[i, 1]], b = spans[[i, 2]], k = kinds[[i]]},
+                Which[
+                    (* a function body ends at the first closing brace back at class level *)
+                    mode === "body",
+                        If[k === -1,
+                            Module[{pre = StringTake[header, {start, bodyOpen - 1}], labels, h0},
+                                (* access labels in front of the function stay in kernel.hh *)
+                                labels = StringPosition[pre, $accessLabelRx];
+                                h0 = If[labels === {}, 0, labels[[-1, 2]]];
+                                If[h0 > 0, access = Last @ StringCases[StringTake[pre, h0], $accessLabelRx -> "$1"]];
+                                h0 = start + h0 + StringLength[First @ StringCases[StringDrop[pre, h0], RegularExpression["^\\s*"], 1]];
+                                record["Function", h0, b,
+                                    <|"Header" -> StringTake[header, {h0, bodyOpen - 1}], "Body" -> StringTake[header, {bodyOpen, b}],
+                                      "Indent" -> First[StringCases[StringTake[header, {Max[1, h0 - 200], h0 - 1}], RegularExpression["([ \\t]*)$"] -> "$1"], ""]|>]
+                            ];
+                            start = b + 1;
+                            mode = "scan"
+                        ]
+                    ,
+                    (* a brace-initialised data member ends at its semicolon *)
+                    mode === "init",
+                        If[k === 0 && parenBalance[start, a] === 0,
+                            record["Other", start, b];
+                            start = b + 1;
+                            mode = "scan"
+                        ]
+                    ,
+                    k === 2,
+                        If[StringTrim[StringTake[header, {start, a - 1}]] === "",
+                            record["Skip", start, b];
+                            start = b + 1
+                        ]
+                    ,
+                    k === 0 && parenBalance[start, a] === 0,
+                        With[{labels = StringCases[StringTake[header, {start, b}], $accessLabelRx -> "$1"]},
+                            If[labels =!= {}, access = Last[labels]]
+                        ];
+                        record["Other", start, b];
+                        start = b + 1
+                    ,
+                    (* a brace inside parentheses belongs to a requires-expression in the header *)
+                    k === 1 && parenBalance[start, a - 1] === 0,
+                        If[functionHeaderQ[start, a - 1],
+                            bodyOpen = a;
+                            mode = "body"
+                            ,
+                            mode = "init"
+                        ]
+                ]
+            ]
+            ,
+            {i, Select[Range[open + 1, close - 1], level[[#]] === d0 + 1&]}
+        ];
+        If[mode =!= "scan", Return[splitFailure[header, "unterminated member"], Module]];
+        members = Map[If[#["Kind"] === "Function", Append[#, "Split" -> splitMember[#, cls, classHead]], #]&, items];
+        groupSpec = OptionValue[{"KernelBodyGroups", "KernelBodyGroupThreshold", "KernelBodyGroupSize"}];
+        If[!MemberQ[{True, False, Automatic}, groupSpec[[1]]], Message[SplitKernelHeader::badopt, "KernelBodyGroups", groupSpec[[1]], "True, False or Automatic"]; Abort[]];
+        If[!(NumericQ[groupSpec[[2]]] && NonNegative[groupSpec[[2]]]), Message[SplitKernelHeader::badopt, "KernelBodyGroupThreshold", groupSpec[[2]], "a non-negative number"]; Abort[]];
+        If[!(IntegerQ[groupSpec[[3]]] && groupSpec[[3]] > 0), Message[SplitKernelHeader::badopt, "KernelBodyGroupSize", groupSpec[[3]], "a positive integer"]; Abort[]];
+        (* the names of the groups start with a prefix that starts no identifier of the header *)
+        While[StringContainsQ[header, RegularExpression["(?<!\\w)" <> prefix]], prefix = prefix <> "x"];
+        members =
+            Map[
+                If[#["Kind"] === "Function" && #["Split"] =!= None,
+                    groupMember[#, cls, classHead, prefix, counts[#["Split"]["Name"]] = Lookup[counts, #["Split"]["Name"], 0] + 1, groupSpec]
+                    ,
+                    #
+                ]&
+                ,
+                members
+            ];
+        moved = Select[members, #["Kind"] === "Function" && #["Split"] =!= None&];
+        If[moved === {}, Return[{header, $kernelImplStub}, Module]];
+        (* the conditionals around the definitions; other directives (#warning) stay in kernel.hh only *)
+        conditionalQ[item_] :=
+            item["Kind"] === "Skip" &&
+                StringMatchQ[StringTake[header, item["Span"]], RegularExpression["\\s*#\\s*(?:if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)\\b[\\s\\S]*"]];
+        impl =
+            StringRiffle[
+                Flatten @ Map[
+                    Which[
+                        #["Kind"] === "Function" && #["Split"] =!= None, #["Split"]["Definition"],
+                        conditionalQ[#], StringTrim[StringTake[header, #["Span"]]],
+                        True, {}
+                    ]&
+                    ,
+                    members
+                ]
+                ,
+                "\n\n"
+            ];
+        {
+            StringReplacePart[header, Map[#["Split"]["Declaration"]&, moved], Map[#["Span"]&, moved]]
+            ,
+            $kernelImplStub <> "\n" <> StringJoin[Map["namespace " <> # <> "\n{\n"&, namespaces]] <> impl <> "\n" <>
+                StringJoin[ConstantArray["}\n", Length[namespaces]]]
+        }
+    ];
+
+SplitKernelHeader[___] :=
+    (
+        Message[MakeKernel::Invalid];
+        Abort[]
+    );
+
+(* map_points() parameters: the destination, then every argument as a PointArg *)
 mapPointsParameters[returnType_String, args_List, nOut_:None] :=
     Join[
         {
@@ -181,9 +783,7 @@ mapPointsParameters[returnType_String, args_List, nOut_:None] :=
         Map[Merge[{#, <|"Type" -> "DiFfRG::PointArg<" <> #["Type"] <> ">", "Reference" -> True, "Const" -> True|>}, Last]&, args]
     ];
 
-(* The run-time check that a "SharedGrids" group really shares one grid, for the bodies of map() and
-   map_points(); not get(), which is often called per point. Only the groups' members that are parameters
-   of this kernel count. *)
+(* run-time check that a "SharedGrids" group shares one grid; in map() and map_points(), not the per-point get() *)
 sharedGridCheck[groups_List, paramNames_List] :=
     Module[{names, checks},
         names = Map[Select[Map[If[Head[#] === Symbol, SymbolName[#], ToString[#]]&, #], MemberQ[paramNames, #]&]&, groups];
@@ -192,12 +792,22 @@ sharedGridCheck[groups_List, paramNames_List] :=
         If[checks === {}, "", "#if !defined(NDEBUG) || defined(DIFFRG_CHECK_SHARED_GRIDS)\n" <> StringJoin[checks] <> "#endif\n"]
     ];
 
-Options[MakeKernel] = {"Coordinates" -> {}, "CoordinateArguments" -> {}, "IntegrationVariables" -> {}, "KernelDefinitions" -> $StandardKernelDefinitions, "Regulator" -> "DiFfRG::PolynomialExpRegulator", "RegulatorOpts" -> {"", ""}, "KernelBody" -> "", "KernelReturnType" -> "auto", "KernelReturnTransform" -> Identity, "ConstantBody" -> "", "ConstantReturnType" -> "auto", "ConstantReturnTransform" -> Identity, "Parameters" -> {}, "Name" -> "", "d" -> -1, "Integrator" -> "", "AD" -> False, "ComputeType" -> "double", "ctype" -> Automatic, "Device" -> "TBB", "Type" -> "double", "SplitKernel" -> False, "SeparateLookups" -> False, "Decorator" -> "static KOKKOS_FUNCTION", "MatsubaraEven" -> False, "KernelTraits" -> {}, "MapPoints" -> False, "Get" -> True, "SharedGrids" -> {}};
+Options[MakeKernel] = {"Coordinates" -> {}, "CoordinateArguments" -> {}, "IntegrationVariables" -> {}, "KernelDefinitions" -> $StandardKernelDefinitions, "Regulator" -> "DiFfRG::PolynomialExpRegulator", "RegulatorOpts" -> {"", ""}, "KernelBody" -> "", "KernelReturnType" -> "auto", "KernelReturnTransform" -> Identity, "ConstantBody" -> "", "ConstantReturnType" -> "auto", "ConstantReturnTransform" -> Identity, "Parameters" -> {}, "Name" -> "", "d" -> -1, "Integrator" -> "", "AD" -> False, "ComputeType" -> "double", "ctype" -> Automatic, "Device" -> "TBB", "Type" -> "double", "SplitKernel" -> False, "SeparateLookups" -> False, "Decorator" -> "static KOKKOS_FUNCTION", "MatsubaraEven" -> False, "KernelTraits" -> {}, "MapPoints" -> False, "Get" -> True, "SharedGrids" -> {}, "KernelBodyGroups" -> Automatic};
 
 Options[MakeKernelGroup] = Options[MakeKernel];
 
+(* abort on unknown options *)
+checkKnownOptions[opts_List] :=
+    Module[{unknown = Complement[ToString /@ Keys[Flatten[opts]], Keys[Options[MakeKernel]]]},
+        If[unknown =!= {},
+            Message[MakeKernel::UnknownOption, unknown];
+            Abort[]
+        ];
+    ];
+
 MakeKernelGroup[members_List, opts : OptionsPattern[]] :=
     Module[{normalized},
+        checkKnownOptions[{opts}];
         normalized = Map[Replace[#, {{k_, n_String} :> {k, 0, n}, {k_, c_, n_String} :> {k, c, n}, _ :> $Failed}]&, members];
         If[Length[members] < 2 || MemberQ[normalized, $Failed] || !DuplicateFreeQ[normalized[[All, 3]]],
             Message[MakeKernelGroup::members];
@@ -218,16 +828,21 @@ MakeKernel[__] :=
         Abort[]
     );
 
-MakeKernel[kernelExpr_, OptionsPattern[]] :=
-    MakeKernel @@ (Join[{kernelExpr, 0}, Thread[Rule @@ {#, OptionValue[MakeKernel, #]}]& @ Keys[Options[MakeKernel]]]);
+MakeKernel[kernelExpr_, opts : OptionsPattern[]] :=
+    (
+        checkKnownOptions[{opts}];
+        MakeKernel @@ (Join[{kernelExpr, 0}, Thread[Rule @@ {#, OptionValue[MakeKernel, #]}]& @ Keys[Options[MakeKernel]]])
+    );
 
 MakeKernel[kernelExpr_, constExpr_, opts : OptionsPattern[]] :=
-    makeKernel[kernelExpr, constExpr, None, opts];
+    (
+        checkKnownOptions[{opts}];
+        makeKernel[kernelExpr, constExpr, None, opts]
+    );
 
-(* The body of MakeKernel and MakeKernelGroup. `outputs` is None for a single integral, otherwise the
-   output names of a group, with kernelExpr and constExpr lists of one expression per output. *)
+(* MakeKernel and MakeKernelGroup; `outputs` is None, or the output names of a group *)
 makeKernel[kernelExpr_, constExpr_, outputs_, OptionsPattern[MakeKernel]] :=
-    Module[{group = outputs =!= None, nOut, multiReturn, multiOpts, gridOpts, destParam, getDestType, gridCheck, sumUp, expr, const, exec, kernel, constant, kernelClass, kernelHeader, integratorHeader, integratorCpp, integratorTemplateParams, tparams = <|"Name" -> "...t", "Type" -> "auto&&", "Reference" -> False, "Const" -> False|>, kernelDefs = OptionValue["KernelDefinitions"], coordinates = OptionValue["Coordinates"], getArgs = OptionValue["CoordinateArguments"], intVariables = OptionValue["IntegrationVariables"], preArguments, regulator, params, adSpecs, explParamAD, arguments, outputPath, sources, returnType, returnTypePointer, spec, parameters, parametersKernel, matsubaraEvenTrait, kernelTraits},
+    Module[{group = outputs =!= None, nOut, multiReturn, multiOpts, gridOpts, destParam, getDestType, gridCheck, sumUp, expr, const, exec, kernel, constant, kernelClass, kernelHeader, integratorHeader, integratorCpp, integratorTemplateParams, tparams = <|"Name" -> "...t", "Type" -> "auto&&", "Reference" -> False, "Const" -> False|>, kernelDefs = OptionValue["KernelDefinitions"], coordinates = OptionValue["Coordinates"], getArgs = OptionValue["CoordinateArguments"], intVariables = OptionValue["IntegrationVariables"], preArguments, regulator, params, adSpecs, explParamAD, arguments, outputPath, sources, returnType, returnTypePointer, spec, parameters, parametersKernel, kernelReturnType, kernelImpl, matsubaraEvenTrait, kernelTraits},
         spec = Association @@ Thread[Rule @@ {#, OptionValue[#]}]& @ Keys[Options[MakeKernel]];
         spec = resolveComputeType[spec];
         If[Not @ KernelSpecQ[spec],
@@ -248,22 +863,15 @@ makeKernel[kernelExpr_, constExpr_, outputs_, OptionsPattern[MakeKernel]] :=
         nOut = If[group, Length[outputs], None];
         (* the integrator's value type; map()/get() hand back its double counterpart *)
         multiReturn = If[group, "DiFfRG::MultiValue<" <> spec["ComputeType"] <> ", " <> ToString[nOut] <> ">", None];
-        (* passed to FunKit only when used, so that MakeKernel keeps working with a FunKit that predates them *)
+        (* passed to FunKit only when used: older FunKit versions lack them *)
         multiOpts = If[group, {"MultiReturn" -> multiReturn}, {}];
         gridOpts = If[OptionValue["SharedGrids"] === {}, {}, {"SharedGrids" -> OptionValue["SharedGrids"]}];
         (* a member that is itself a list of contributions is summed, as for MakeKernel *)
         sumUp[e_] := Module[{r = e}, While[ListQ[r], r = Plus @@ r]; r];
         expr = If[group, Map[sumUp, kernelExpr], sumUp[kernelExpr]];
-(* Matsubara evenness: the finite-T integrator sums kernel(+xt)+kernel(-xt) over
-   the Matsubara frequency (the last integration variable). If the kernel is
-   GENUINELY even in that variable (kernel(+f0) == kernel(-f0)), the integrator
-   can evaluate it ONCE and double the result -- a real saving, with NO change to
-   the kernel body. We do NOT symbolically fold to the even part: for rational
-   integrands the even part is a ratio-of-products that BLOATS the kernel 2-4x.
-   Instead we leave the kernel untouched and only set the `matsubara_even` trait
-   when evenness is verified symbolically. Note: fermionic dressings evaluated at
-   f0-shifted arguments (e.g. ZQ[f0+p0, ...]) generally BREAK evenness, so most
-   finite-T kernels are NOT even and keep the explicit two-call form. *)
+(* matsubara_even only if the kernel is symbolically even in the Matsubara frequency (last integration
+   variable): the integrator then evaluates once and doubles. The kernel is not folded to its even part,
+   which bloats rational integrands. *)
         matsubaraEvenTrait = {};
         If[TrueQ[OptionValue["MatsubaraEven"]] && Length[OptionValue["IntegrationVariables"]] > 0,
             Module[{mVar, diff, isEven},
@@ -292,16 +900,9 @@ makeKernel[kernelExpr_, constExpr_, outputs_, OptionsPattern[MakeKernel]] :=
         (********************************************************************)
         (* First, the kernel itself *)
         (********************************************************************)
-(* Interpolators are named as kernel_handle_t<Type, ctype> in kernel() and constant(): the integrators
-   pass a kernel their compact handles in its own precision (has_kernel_handle in
-   DiFfRG/physics/interpolation/interpolator_handle.hh), so a single-precision kernel reads the
-   single-precision copy of a double interpolator. kernel_handle_t is by definition the type
-   to_kernel_handle<ctype> returns -- the handle where there is one and the argument itself where there
-   is not -- so this names exactly what the integrator passes, for every parameter type.
-   `auto` would do the same by deduction, but it makes each kernel an abbreviated function template,
-   and nvcc 12.8 hits an internal error (check_name_hiding_by_template_parameters) on one of those in a
-   generated translation unit. The AD parameters below stay `auto`: they are genuinely generic and do
-   not trigger it. *)
+(* Interpolators are typed kernel_handle_t<Type, ctype>, what the integrator passes (a single-precision kernel
+   gets the single-precision copy). Not `auto`: nvcc 12.8 fails on that abbreviated function template
+   (internal error check_name_hiding_by_template_parameters). AD parameters stay `auto`. *)
         parametersKernel =
             Map[
                 Which[
@@ -321,20 +922,31 @@ makeKernel[kernelExpr_, constExpr_, outputs_, OptionsPattern[MakeKernel]] :=
                 ,
                 spec["Parameters"]
             ];
+(* kernel() return type in kernel.hh: concrete only where it cannot change a result. A group returns its
+   MultiValue; Integrator_p2 and Integrator_fT_p2 convert to "ComputeType" anyway. Everything else keeps `auto`. *)
+        kernelReturnType =
+            Which[
+                OptionValue["KernelReturnType"] =!= "auto", OptionValue["KernelReturnType"],
+                group, multiReturn,
+                MemberQ[parametersKernel, KeyValuePattern["Type" -> "auto"]], "auto",
+                StringMatchQ[spec["Integrator"], RegularExpression["(DiFfRG::)?Integrator_(fT_)?p2(_1ang|_4D_2ang|_4D_3ang)?"]], spec["ComputeType"],
+                True, "auto"
+            ];
         kernel = withComputePrecision[spec,
             If[TrueQ[OptionValue["SplitKernel"]] || TrueQ[OptionValue["SeparateLookups"]],
-                FunKit`MakeCppFunctionSplit[expr, "Name" -> "kernel", "Return" -> OptionValue["KernelReturnType"], "Suffix" -> "", "Prefix" -> "static KOKKOS_INLINE_FUNCTION", "Decorator" -> OptionValue["Decorator"], "SeparateLookups" -> OptionValue["SeparateLookups"], "Parameters" -> Join[intVariables, getArgs, parametersKernel], "Body" -> StringTemplate["using namespace DiFfRG;using namespace DiFfRG::compute;\n`1`"][OptionValue["KernelBody"]], "ReturnTransform" -> OptionValue["KernelReturnTransform"], Sequence @@ gridOpts]
+                FunKit`MakeCppFunctionSplit[expr, "Name" -> "kernel", "Return" -> kernelReturnType, "Suffix" -> "", "Prefix" -> "static KOKKOS_INLINE_FUNCTION", "Decorator" -> OptionValue["Decorator"], "SeparateLookups" -> OptionValue["SeparateLookups"], "Parameters" -> Join[intVariables, getArgs, parametersKernel], "Body" -> StringTemplate["using namespace DiFfRG;using namespace DiFfRG::compute;\n`1`"][OptionValue["KernelBody"]], "ReturnTransform" -> OptionValue["KernelReturnTransform"], Sequence @@ gridOpts]
                 ,
-                FunKit`MakeCppFunction[expr, "Name" -> "kernel", "Return" -> OptionValue["KernelReturnType"], "Suffix" -> "", "Prefix" -> "static KOKKOS_INLINE_FUNCTION", "Parameters" -> Join[intVariables, getArgs, parametersKernel], "Body" -> StringTemplate["using namespace DiFfRG;using namespace DiFfRG::compute;\n`1`"][OptionValue["KernelBody"]], "ReturnTransform" -> OptionValue["KernelReturnTransform"], Sequence @@ gridOpts, Sequence @@ multiOpts]
+                FunKit`MakeCppFunction[expr, "Name" -> "kernel", "Return" -> kernelReturnType, "Suffix" -> "", "Prefix" -> "static KOKKOS_INLINE_FUNCTION", "Parameters" -> Join[intVariables, getArgs, parametersKernel], "Body" -> StringTemplate["using namespace DiFfRG;using namespace DiFfRG::compute;\n`1`"][OptionValue["KernelBody"]], "ReturnTransform" -> OptionValue["KernelReturnTransform"], Sequence @@ gridOpts, Sequence @@ multiOpts]
             ]];
         constant = withComputePrecision[spec, FunKit`MakeCppFunction[const, "Name" -> "constant", "Return" -> OptionValue["ConstantReturnType"], "Suffix" -> "", "Prefix" -> "static KOKKOS_INLINE_FUNCTION", "Parameters" -> Join[getArgs, parametersKernel], "Body" -> StringTemplate["using namespace DiFfRG;using namespace DiFfRG::compute;\n`1`"][OptionValue["ConstantBody"]], "ReturnTransform" -> OptionValue["ConstantReturnTransform"], Sequence @@ gridOpts, Sequence @@ multiOpts]];
         kernelTraits = kernelTraitMembers[OptionValue["KernelTraits"]];
         kernelClass = FunKit`MakeCppClass["TemplateTypes" -> {"_Regulator"}, "Name" -> OptionValue["Name"] <> "_kernel", "MembersPublic" -> Join[{"using Regulator = _Regulator;"}, matsubaraEvenTrait, kernelTraits, {kernel, constant}], "MembersPrivate" -> kernelDefs];
         kernelHeader = FunKit`MakeCppHeader["Includes" -> Join[{"DiFfRG/physics/interpolation.hh", "DiFfRG/physics/physics.hh"}, If[group, {"DiFfRG/common/multi_value.hh"}, {}]], "Body" -> {"namespace DiFfRG {", kernelClass, StringTemplate["} using DiFfRG::`1`_kernel;"][spec["Name"]]}];
+        {kernelHeader, kernelImpl} = SplitKernelHeader[kernelHeader, "KernelBodyGroups" -> OptionValue["KernelBodyGroups"]];
         (********************************************************************)
         (* Next, the corresponding class holding the map and get functions *)
         (********************************************************************)
-        (*We set up lists of parameters for the map/get functions, depending on their AD setting*)
+        (* parameters of map/get, with and without AD *)
         parameters = spec["Parameters"];
         params = FunKit`Private`prepParam /@ parameters;
         params = First @ processParameters[params, $ADReplacements];
@@ -346,8 +958,7 @@ makeKernel[kernelExpr_, constExpr_, outputs_, OptionsPattern[MakeKernel]] :=
         If[preArguments =!= "",
             preArguments = preArguments <> ", "
         ];
-        (* Choose the execution space. Default is TBB: the per-point get() of a GPU integrator must not be called
-           from several threads at once, as the assemblers' per-point callbacks are. map_points() runs on any. *)
+        (* execution space; default TBB, as a GPU integrator's get() must not be called from several threads *)
         exec =
             If[KeyFreeQ[spec, "Device"] || FreeQ[{"GPU", "Threads"}, spec["Device"]],
                 "DiFfRG::TBB_exec"
@@ -373,18 +984,11 @@ makeKernel[kernelExpr_, constExpr_, outputs_, OptionsPattern[MakeKernel]] :=
                 ,
                 {}
             ];
-        (* Now, we create the header which holds the class with the integrators and the map/get methods *)
+        (* header with the integrator class and its map/get methods *)
         integratorHeader =
             FunKit`MakeCppHeader[
-(* kernel.hh, NOT a forward declaration of <Name>_kernel. The integrator member below is
-   Integrator_*<..., <Name>_kernel<Regulator>, ...>, and completing that type evaluates the
-   integrator's kernel-trait detectors (`requires { requires K::matsubara_even; }` and friends). On
-   an INCOMPLETE K every such detector is a substitution failure, i.e. silently false -- so a TU
-   that had not seen kernel.hh built a DIFFERENT integrator class than one that had. That is an ODR
-   violation, and it is not benign: flows.cc instantiates set_T() -> refresh_matsubara() with the
-   traits off while the CT_*.cc TUs instantiate map() with them on, and the two disagree about
-   which Matsubara rule is on the axis. It produced a wrong RHS (a factor ~2 in dtZA), not a
-   diagnostic. Costs compile time in every consumer of <Name>.hh; correctness first. *)
+(* kernel.hh, not a forward declaration: the integrator's trait detectors read false on an incomplete kernel
+   type, so translation units would instantiate different integrators (ODR violation, wrong results). *)
                 "Includes" -> {"DiFfRG/physics/integration.hh", "DiFfRG/physics/physics.hh", "DiFfRG/physics/interpolation.hh", "kernel.hh"}
                 ,
                 "Body" ->
@@ -449,7 +1053,7 @@ makeKernel[kernelExpr_, constExpr_, outputs_, OptionsPattern[MakeKernel]] :=
                         "}\nusing DiFfRG::" <> spec["Name"] <> "_integrator;"
                     }
             ];
-        (* Finally, the code fo rall methods of the class. we will save them to different files, so they can all be compiled in separate units.*)
+        (* the methods of the class, one source file each *)
         integratorCpp["Constructor"] =
             FunKit`MakeCppBlock[
                 "Includes" -> {"../kernel.hh"}
@@ -478,21 +1082,23 @@ makeKernel[kernelExpr_, constExpr_, outputs_, OptionsPattern[MakeKernel]] :=
                         ]
                     }
             ];
-        integratorCpp["CT", "get"] = FunKit`MakeCppBlock["Includes" -> {"../kernel.hh"}, "Body" -> {StringTemplate["#include \"../`Name`.hh\"\n"][spec], FunKit`MakeCppFunction["Name" -> "get", "Class" -> StringTemplate["`Name`_integrator"][spec], "Body" -> StringTemplate["integrator.get(dest, `1` `2`);"][preArguments, arguments], "Parameters" -> Join[{<|"Name" -> "dest", "Type" -> getDestType, "Reference" -> True, "Const" -> False|>}, getArgs, params], "Return" -> "void"]}];
-        integratorCpp["AD", "get"] = FunKit`MakeCppBlock["Includes" -> {"../kernel.hh"}, "Body" -> Join[{StringTemplate["#include \"../`Name`.hh\"\n"][spec]}, Map[FunKit`MakeCppFunction["Name" -> "get", "Class" -> StringTemplate["`Name`_integrator"][spec], "Body" -> StringTemplate["integrator_`1`.get(dest, `2` `3`);"][#["Suffix"], preArguments, arguments], "Parameters" -> Join[{<|"Name" -> "dest", "Type" -> #["ReturnType"], "Reference" -> True, "Const" -> False|>}, getArgs, #["Params"]], "Return" -> "void"]&, adSpecs]]];
-        integratorCpp["CT", "map_points"] = FunKit`MakeCppBlock["Includes" -> {"../kernel.hh"}, "Body" -> {StringTemplate["#include \"../`Name`.hh\"\n"][spec], FunKit`MakeCppFunction["Name" -> "map_points", "Class" -> StringTemplate["`Name`_integrator"][spec], "Body" -> gridCheck <> StringTemplate["integrator.map_points(dest, `1` `2`);"][preArguments, arguments], "Parameters" -> mapPointsParameters[returnType, Join[getArgs, params], nOut], "Return" -> "void"]}];
-        integratorCpp["AD", "map_points"] = FunKit`MakeCppBlock["Includes" -> {"../kernel.hh"}, "Body" -> Join[{StringTemplate["#include \"../`Name`.hh\"\n"][spec]}, Map[FunKit`MakeCppFunction["Name" -> "map_points", "Class" -> StringTemplate["`Name`_integrator"][spec], "Body" -> StringTemplate["integrator_`1`.map_points(dest, `2` `3`);"][#["Suffix"], preArguments, arguments], "Parameters" -> mapPointsParameters[#["ReturnType"], Join[getArgs, #["Params"]]], "Return" -> "void"]&, adSpecs]]];
-        integratorCpp["CT", "map"] = Map[FunKit`MakeCppBlock["Includes" -> {"../kernel.hh"}, "Body" -> {StringTemplate["#include \"../`Name`.hh\"\n"][spec], FunKit`MakeCppFunction["Name" -> "map", "Return" -> exec, "Class" -> StringTemplate["`Name`_integrator"][spec], "Body" -> gridCheck <> StringTemplate["return integrator.map(dest, coordinates, `1`);"][arguments], "Parameters" -> Join[{destParam, <|"Name" -> "coordinates", "Reference" -> True, "Type" -> #, "Const" -> True|>}, params]]}]&, coordinates];
+        integratorCpp["CT", "get"] = FunKit`MakeCppBlock["Includes" -> {"../kernel_impl.hh"}, "Body" -> {StringTemplate["#include \"../`Name`.hh\"\n"][spec], FunKit`MakeCppFunction["Name" -> "get", "Class" -> StringTemplate["`Name`_integrator"][spec], "Body" -> StringTemplate["integrator.get(dest, `1` `2`);"][preArguments, arguments], "Parameters" -> Join[{<|"Name" -> "dest", "Type" -> getDestType, "Reference" -> True, "Const" -> False|>}, getArgs, params], "Return" -> "void"]}];
+        integratorCpp["AD", "get"] = FunKit`MakeCppBlock["Includes" -> {"../kernel_impl.hh"}, "Body" -> Join[{StringTemplate["#include \"../`Name`.hh\"\n"][spec]}, Map[FunKit`MakeCppFunction["Name" -> "get", "Class" -> StringTemplate["`Name`_integrator"][spec], "Body" -> StringTemplate["integrator_`1`.get(dest, `2` `3`);"][#["Suffix"], preArguments, arguments], "Parameters" -> Join[{<|"Name" -> "dest", "Type" -> #["ReturnType"], "Reference" -> True, "Const" -> False|>}, getArgs, #["Params"]], "Return" -> "void"]&, adSpecs]]];
+        integratorCpp["CT", "map_points"] = FunKit`MakeCppBlock["Includes" -> {"../kernel_impl.hh"}, "Body" -> {StringTemplate["#include \"../`Name`.hh\"\n"][spec], FunKit`MakeCppFunction["Name" -> "map_points", "Class" -> StringTemplate["`Name`_integrator"][spec], "Body" -> gridCheck <> StringTemplate["integrator.map_points(dest, `1` `2`);"][preArguments, arguments], "Parameters" -> mapPointsParameters[returnType, Join[getArgs, params], nOut], "Return" -> "void"]}];
+        integratorCpp["AD", "map_points"] = FunKit`MakeCppBlock["Includes" -> {"../kernel_impl.hh"}, "Body" -> Join[{StringTemplate["#include \"../`Name`.hh\"\n"][spec]}, Map[FunKit`MakeCppFunction["Name" -> "map_points", "Class" -> StringTemplate["`Name`_integrator"][spec], "Body" -> StringTemplate["integrator_`1`.map_points(dest, `2` `3`);"][#["Suffix"], preArguments, arguments], "Parameters" -> mapPointsParameters[#["ReturnType"], Join[getArgs, #["Params"]]], "Return" -> "void"]&, adSpecs]]];
+        integratorCpp["CT", "map"] = Map[FunKit`MakeCppBlock["Includes" -> {"../kernel_impl.hh"}, "Body" -> {StringTemplate["#include \"../`Name`.hh\"\n"][spec], FunKit`MakeCppFunction["Name" -> "map", "Return" -> exec, "Class" -> StringTemplate["`Name`_integrator"][spec], "Body" -> gridCheck <> StringTemplate["return integrator.map(dest, coordinates, `1`);"][arguments], "Parameters" -> Join[{destParam, <|"Name" -> "coordinates", "Reference" -> True, "Type" -> #, "Const" -> True|>}, params]]}]&, coordinates];
         integratorCpp["AD", "map"] =
             Map[
                 With[{coordinate = #},
-                    FunKit`MakeCppBlock["Includes" -> {"../kernel.hh"}, "Body" -> Join[{StringTemplate["#include \"../`Name`.hh\"\n"][spec]}, Map[FunKit`MakeCppFunction["Name" -> "map", "Return" -> exec, "Class" -> spec["Name"] <> "_integrator", "Body" -> StringTemplate["return integrator_`1`.map(dest, coordinates, `2`);"][#["Suffix"], arguments], "Parameters" -> Join[{<|"Name" -> "dest", "Type" -> StringTemplate["`1`*"][#["ReturnType"]], "Const" -> False, "Reference" -> False|>, <|"Name" -> "coordinates", "Reference" -> True, "Type" -> coordinate, "Const" -> True|>}, #["Params"]]]&, adSpecs]]]
+                    FunKit`MakeCppBlock["Includes" -> {"../kernel_impl.hh"}, "Body" -> Join[{StringTemplate["#include \"../`Name`.hh\"\n"][spec]}, Map[FunKit`MakeCppFunction["Name" -> "map", "Return" -> exec, "Class" -> spec["Name"] <> "_integrator", "Body" -> StringTemplate["return integrator_`1`.map(dest, coordinates, `2`);"][#["Suffix"], arguments], "Parameters" -> Join[{<|"Name" -> "dest", "Type" -> StringTemplate["`1`*"][#["ReturnType"]], "Const" -> False, "Reference" -> False|>, <|"Name" -> "coordinates", "Reference" -> True, "Type" -> coordinate, "Const" -> True|>}, #["Params"]]]&, adSpecs]]]
                 ]&
                 ,
                 coordinates
             ];
         outputPath = FileNameJoin[{flowDir, spec["Name"]}];
         ExportCode[FileNameJoin[{outputPath, spec["Name"] <> ".hh"}], integratorHeader];
+        (* kernel_impl.hh first: an interrupted export never leaves the new class with the old bodies *)
+        ExportCode[FileNameJoin[{outputPath, "kernel_impl.hh"}], kernelImpl];
         ExportCode[FileNameJoin[{outputPath, "kernel.hh"}], kernelHeader];
         sources = {FileNameJoin[{outputPath, "src", "constructor.cc"}]};
         ExportCode[sources[[-1]], integratorCpp["Constructor"]];

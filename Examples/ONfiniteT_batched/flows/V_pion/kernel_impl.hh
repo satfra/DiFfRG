@@ -1,0 +1,16 @@
+#pragma once
+
+#include "kernel.hh"
+
+namespace DiFfRG
+{
+  template <typename _Regulator> KOKKOS_INLINE_FUNCTION auto V_pion_kernel<_Regulator>::kernel(const double &l1, const auto &k, const auto &N, const auto &T, const auto &m2Pi)
+  {
+    using namespace DiFfRG;
+    using namespace DiFfRG::compute;
+    const auto _interp1 = RB(powr<2>(k), powr<2>(l1));
+    const auto _interp2 = CothFiniteT(sqrt(_interp1 + powr<2>(l1) + m2Pi), T);
+    const auto _interp3 = RBdot(powr<2>(k), powr<2>(l1));
+    return 0.25 * _interp2 * _interp3 * powr<-1>(sqrt(_interp1 + powr<2>(l1) + m2Pi));
+  }
+} // namespace DiFfRG

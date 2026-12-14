@@ -32,28 +32,33 @@ namespace DiFfRG
     using radial_type = Radial;
 
     /// Frequencies n = @p m_start, ..., @p m_stop - 1 at temperature @p m_T; LogarithmicCoordinates1D(@p grid_extent,
-    /// @p p_start, @p p_stop, @p p_bias) for the momentum.
-    BosonicCoordinates1DFiniteT(Idx m_start, Idx m_stop, NT m_T, size_t grid_extent, NT p_start, NT p_stop, NT p_bias)
+    /// @p p_start, @p p_stop, @p p_bias) for the momentum; @p continuation_frequency as in backward().
+    BosonicCoordinates1DFiniteT(Idx m_start, Idx m_stop, NT m_T, size_t grid_extent, NT p_start, NT p_stop, NT p_bias,
+                                NT continuation_frequency = 0)
       requires std::is_same_v<Radial, LogarithmicCoordinates1D<NT>>
-        : m_start(m_start), m_stop(m_stop), m_T(m_T), p_start(p_start), p_stop(p_stop), grid_extent(grid_extent),
-          m_size(m_stop - m_start), matsubara_values(m_start, m_stop, m_T),
-          radial_coordinates(grid_extent, p_start, p_stop, p_bias)
+        : m_start(m_start), m_stop(m_stop), m_T(m_T), p_start(p_start), p_stop(p_stop),
+          continuation_frequency(continuation_frequency), grid_extent(grid_extent), m_size(m_stop - m_start),
+          matsubara_values(m_start, m_stop, m_T), radial_coordinates(grid_extent, p_start, p_stop, p_bias)
     {
     }
 
     /// Convert from other types.
     template <typename Idx2, typename NT2, typename Radial2>
     BosonicCoordinates1DFiniteT(const BosonicCoordinates1DFiniteT<Idx2, NT2, Radial2> &other)
-        : BosonicCoordinates1DFiniteT(other.radial(), other.m_start, other.m_stop, other.m_T)
+        : BosonicCoordinates1DFiniteT(other.radial(), other.m_start, other.m_stop, other.m_T,
+                                      other.continuation_frequency)
     {
     }
 
-    /// Frequencies n = @p m_start, ..., @p m_stop - 1 at temperature @p m_T, and the given momentum axis.
+    /// Frequencies n = @p m_start, ..., @p m_stop - 1 at temperature @p m_T, and the given momentum axis;
+    /// @p continuation_frequency as in backward().
     template <typename Radial2>
-    BosonicCoordinates1DFiniteT(const Radial2 &radial_coordinates, Idx m_start, Idx m_stop, NT m_T)
+    BosonicCoordinates1DFiniteT(const Radial2 &radial_coordinates, Idx m_start, Idx m_stop, NT m_T,
+                                NT continuation_frequency = 0)
         : m_start(m_start), m_stop(m_stop), m_T(m_T), p_start(radial_coordinates.start),
-          p_stop(radial_coordinates.stop), grid_extent(radial_coordinates.size()), m_size(m_stop - m_start),
-          matsubara_values(m_start, m_stop, m_T), radial_coordinates(radial_coordinates)
+          p_stop(radial_coordinates.stop), continuation_frequency(continuation_frequency),
+          grid_extent(radial_coordinates.size()), m_size(m_stop - m_start), matsubara_values(m_start, m_stop, m_T),
+          radial_coordinates(radial_coordinates)
     {
     }
 
@@ -81,6 +86,10 @@ namespace DiFfRG
      * outside the stored range is mapped to the outermost stored frequency \f$m_{\rm edge}\f$ at the spatial
      * momentum \f$p'\f$ with \f$p'^2 = p^2 + m^2 - m_{\rm edge}^2\f$ (same four-momentum squared, clamped at 0).
      *
+     * With continuation_frequency = Q > 0, every |m| > Q is mapped this way to ±Q instead, interpolated between
+     * the stored frequencies. Unlike \f$m_{\rm edge} \propto T\f$, Q does not move with the temperature, so the
+     * continuation adds no temperature dependence of its own; it needs Q ≤ |m_edge| to take effect.
+     *
      * @param m frequency
      * @param p spatial momentum
      * @return The fractional Matsubara index and radial grid index.
@@ -89,9 +98,10 @@ namespace DiFfRG
     /// and a stack starting at 0 has its mirror axis on the first row (see SplineInterpolator1DStack).
     static constexpr bool folds_frequency = true;
 
-    std::tuple<NT, NT> KOKKOS_FUNCTION backward(NT m, const NT p) const
+    std::tuple<NT, NT> KOKKOS_FUNCTION backward(NT m, NT p) const
     {
       if (m_start >= 0) m = Kokkos::abs(m);
+      continue_beyond(m, p);
       const NT s = matsubara_values.backward_continuous(m);
       if (s >= NT(0) && s <= NT(m_size - 1)) return {s, radial_coordinates.backward(p)};
       const Idx m_idx = s < NT(0) ? Idx(0) : Idx(m_size) - 1;
@@ -121,6 +131,8 @@ namespace DiFfRG
 
     /// Matsubara range [m_start, m_stop), temperature, and the ends of the radial axis.
     const NT m_start, m_stop, m_T, p_start, p_stop;
+    /// Frequency beyond which backward() continues at fixed four-momentum squared; 0: the outermost stored one.
+    const NT continuation_frequency;
 
     /// "Combined(<frequencies>, <radial axis>)"; identifies the grid.
     std::string to_string() const
@@ -130,6 +142,14 @@ namespace DiFfRG
 
   private:
     const size_t grid_extent, m_size;
+
+    /// |m| > continuation_frequency > 0: m -> ±continuation_frequency at the same m^2 + p^2.
+    void KOKKOS_FORCEINLINE_FUNCTION continue_beyond(NT &m, NT &p) const
+    {
+      if (continuation_frequency <= NT(0) || Kokkos::abs(m) <= continuation_frequency) return;
+      p = std::sqrt(powr<2>(p) + powr<2>(m) - powr<2>(continuation_frequency));
+      m = m < NT(0) ? -continuation_frequency : continuation_frequency;
+    }
 
     BosonicMatsubaraValues<Idx, NT> matsubara_values;
     Radial radial_coordinates;
@@ -151,28 +171,33 @@ namespace DiFfRG
     using radial_type = Radial;
 
     /// Frequencies n = @p m_start, ..., @p m_stop - 1 at temperature @p m_T; LogarithmicCoordinates1D(@p grid_extent,
-    /// @p p_start, @p p_stop, @p p_bias) for the momentum.
-    FermionicCoordinates1DFiniteT(Idx m_start, Idx m_stop, NT m_T, size_t grid_extent, NT p_start, NT p_stop, NT p_bias)
+    /// @p p_start, @p p_stop, @p p_bias) for the momentum; @p continuation_frequency as in backward().
+    FermionicCoordinates1DFiniteT(Idx m_start, Idx m_stop, NT m_T, size_t grid_extent, NT p_start, NT p_stop, NT p_bias,
+                                  NT continuation_frequency = 0)
       requires std::is_same_v<Radial, LogarithmicCoordinates1D<NT>>
-        : m_start(m_start), m_stop(m_stop), m_T(m_T), p_start(p_start), p_stop(p_stop), grid_extent(grid_extent),
-          m_size(m_stop - m_start), matsubara_values(m_start, m_stop, m_T),
-          radial_coordinates(grid_extent, p_start, p_stop, p_bias)
+        : m_start(m_start), m_stop(m_stop), m_T(m_T), p_start(p_start), p_stop(p_stop),
+          continuation_frequency(continuation_frequency), grid_extent(grid_extent), m_size(m_stop - m_start),
+          matsubara_values(m_start, m_stop, m_T), radial_coordinates(grid_extent, p_start, p_stop, p_bias)
     {
     }
 
     /// Convert from other types.
     template <typename Idx2, typename NT2, typename Radial2>
     FermionicCoordinates1DFiniteT(const FermionicCoordinates1DFiniteT<Idx2, NT2, Radial2> &other)
-        : FermionicCoordinates1DFiniteT(other.radial(), other.m_start, other.m_stop, other.m_T)
+        : FermionicCoordinates1DFiniteT(other.radial(), other.m_start, other.m_stop, other.m_T,
+                                        other.continuation_frequency)
     {
     }
 
-    /// Frequencies n = @p m_start, ..., @p m_stop - 1 at temperature @p m_T, and the given momentum axis.
+    /// Frequencies n = @p m_start, ..., @p m_stop - 1 at temperature @p m_T, and the given momentum axis;
+    /// @p continuation_frequency as in backward().
     template <typename Radial2>
-    FermionicCoordinates1DFiniteT(const Radial2 &radial_coordinates, Idx m_start, Idx m_stop, NT m_T)
+    FermionicCoordinates1DFiniteT(const Radial2 &radial_coordinates, Idx m_start, Idx m_stop, NT m_T,
+                                  NT continuation_frequency = 0)
         : m_start(m_start), m_stop(m_stop), m_T(m_T), p_start(radial_coordinates.start),
-          p_stop(radial_coordinates.stop), grid_extent(radial_coordinates.size()), m_size(m_stop - m_start),
-          matsubara_values(m_start, m_stop, m_T), radial_coordinates(radial_coordinates)
+          p_stop(radial_coordinates.stop), continuation_frequency(continuation_frequency),
+          grid_extent(radial_coordinates.size()), m_size(m_stop - m_start), matsubara_values(m_start, m_stop, m_T),
+          radial_coordinates(radial_coordinates)
     {
     }
 
@@ -200,8 +225,9 @@ namespace DiFfRG
      * @param p spatial momentum
      * @return The fractional Matsubara index and radial grid index.
      */
-    std::tuple<NT, NT> KOKKOS_FUNCTION backward(const NT m, const NT p) const
+    std::tuple<NT, NT> KOKKOS_FUNCTION backward(NT m, NT p) const
     {
+      continue_beyond(m, p);
       const NT s = matsubara_values.backward_continuous(m);
       if (s >= NT(0) && s <= NT(m_size - 1)) return {s, radial_coordinates.backward(p)};
       const Idx m_idx = s < NT(0) ? Idx(0) : Idx(m_size) - 1;
@@ -231,6 +257,8 @@ namespace DiFfRG
 
     /// Matsubara range [m_start, m_stop), temperature, and the ends of the radial axis.
     const NT m_start, m_stop, m_T, p_start, p_stop;
+    /// Frequency beyond which backward() continues at fixed four-momentum squared; 0: the outermost stored one.
+    const NT continuation_frequency;
 
     /// "Combined(<frequencies>, <radial axis>)"; identifies the grid.
     std::string to_string() const
@@ -240,6 +268,14 @@ namespace DiFfRG
 
   private:
     const size_t grid_extent, m_size;
+
+    /// |m| > continuation_frequency > 0: m -> ±continuation_frequency at the same m^2 + p^2.
+    void KOKKOS_FORCEINLINE_FUNCTION continue_beyond(NT &m, NT &p) const
+    {
+      if (continuation_frequency <= NT(0) || Kokkos::abs(m) <= continuation_frequency) return;
+      p = std::sqrt(powr<2>(p) + powr<2>(m) - powr<2>(continuation_frequency));
+      m = m < NT(0) ? -continuation_frequency : continuation_frequency;
+    }
 
     FermionicMatsubaraValues<Idx, NT> matsubara_values;
     Radial radial_coordinates;

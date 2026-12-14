@@ -13,7 +13,7 @@ AUMPTestCase["SafeFiniteTFunctions rewrites Tanh[x/(2 T)]", {"codetools", "finit
 ];
 
 AUMPTestCase["SafeFiniteTFunctions rewrites Tanh[x/T]", {"codetools", "finite-temperature"},
-    AUMPCHECKEqual[SafeFiniteTFunctions[Tanh[x/T], T], TanhFiniteT[x, 2 T]];
+    AUMPCHECKEqual[SafeFiniteTFunctions[Tanh[x/T], T], TanhFiniteT[x, T / 2]];
 ];
 
 AUMPTestCase["SafeFiniteTFunctions rewrites Coth[x/(2 T)]", {"codetools", "finite-temperature"},
@@ -21,7 +21,7 @@ AUMPTestCase["SafeFiniteTFunctions rewrites Coth[x/(2 T)]", {"codetools", "finit
 ];
 
 AUMPTestCase["SafeFiniteTFunctions rewrites Coth[x/T]", {"codetools", "finite-temperature"},
-    AUMPCHECKEqual[SafeFiniteTFunctions[Coth[x/T], T], CothFiniteT[x, 2 T]];
+    AUMPCHECKEqual[SafeFiniteTFunctions[Coth[x/T], T], CothFiniteT[x, T / 2]];
 ];
 
 AUMPTestCase["SafeFiniteTFunctions rewrites Sech[x/(2 T)]", {"codetools", "finite-temperature"},
@@ -29,7 +29,7 @@ AUMPTestCase["SafeFiniteTFunctions rewrites Sech[x/(2 T)]", {"codetools", "finit
 ];
 
 AUMPTestCase["SafeFiniteTFunctions rewrites Csch[x/T]", {"codetools", "finite-temperature"},
-    AUMPCHECKEqual[SafeFiniteTFunctions[Csch[x/T], T], CschFiniteT[x, 2 T]];
+    AUMPCHECKEqual[SafeFiniteTFunctions[Csch[x/T], T], CschFiniteT[x, T / 2]];
 ];
 
 AUMPTestCase["SafeFiniteTFunctions rewrites powers", {"codetools", "finite-temperature"},
@@ -43,7 +43,7 @@ AUMPTestCase["SafeFiniteTFunctions leaves unrelated expressions unchanged", {"co
 AUMPTestCase["SafeFiniteTFunctions rewrites compound expressions", {"codetools", "finite-temperature"},
     AUMPCHECKEqual[
         SafeFiniteTFunctions[Tanh[a/(2 T)] + Coth[b/T], T],
-        TanhFiniteT[a, T] + CothFiniteT[b, 2 T]
+        TanhFiniteT[a, T] + CothFiniteT[b, T / 2]
     ];
 ];
 

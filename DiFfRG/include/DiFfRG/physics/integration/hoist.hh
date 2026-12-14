@@ -150,6 +150,13 @@ namespace DiFfRG
     template <typename ExecutionSpace> class PreTable
     {
     public:
+      PreTable() = default;
+      /// A copy starts without a table: sharing the storage, it would overwrite the original's when it fills its own.
+      /// Device-callable, since integrators are copied in device code too; so it copies m_fill_space, as constructing
+      /// an execution space is host-only.
+      KOKKOS_FUNCTION PreTable(const PreTable &other) : m_fill_space(other.m_fill_space), m_reuse(other.m_reuse) {}
+      PreTable &operator=(const PreTable &) = delete;
+
       /// Storage for @p n_entries entries of type PT; forgets the table if it had to grow.
       template <typename PT> PT *storage(const size_t n_entries) const
       {

@@ -106,7 +106,9 @@ namespace DiFfRG::Testing
     std::vector<std::array<dealii::Tensor<1, dim, NT>, n>> F;
     std::vector<std::array<KTI::JacobianMatrix<NT, n>, dim>> J;
     KTI::flux_value_jacobians<n>(workspace, batch, 0, 2, std::numeric_limits<size_t>::max(), evaluator(model), F, J);
-    return KTI::kt_flux_from_traces<WaveSpeedStrategy, Model, NT, dim, n>(F[0], F[1], J[0], J[1], model);
+    std::array<int, n> blocks;
+    model.wave_speed_blocks(blocks);
+    return KTI::kt_flux_from_traces<WaveSpeedStrategy, NT, dim, n>(F[0], F[1], J[0], J[1], blocks);
   }
 
   template <typename WaveSpeedStrategy, typename Model, typename NT, int dim, size_t n, typename Extractors,

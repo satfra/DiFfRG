@@ -159,7 +159,10 @@ namespace DiFfRG
     }
 
     /// Axis @p i.
-    template <size_t i> const auto &get_coordinates() const { return device::get<i>(coordinates); }
+    template <size_t i> KOKKOS_FORCEINLINE_FUNCTION const auto &get_coordinates() const
+    {
+      return device::get<i>(coordinates);
+    }
 
     /**
      * @brief The type of the i-th axis. Used e.g. to query per-axis periodicity, see is_periodic_axis_v.
@@ -432,6 +435,8 @@ namespace DiFfRG
     {
       if (grid_extent == 0) throw std::runtime_error("LinearPeriodicCoordinates1D: grid_extent must be > 0");
       a = (stop - start) / NT(grid_extent);
+      a_inv = NT(1) / a;
+      extent_inv = NT(1) / extent;
     }
 
     /// Convert from another precision.
@@ -463,8 +468,8 @@ namespace DiFfRG
     {
       using Kokkos::floor;
       // fmod would keep the sign of idx, so fold explicitly into [0, grid_extent)
-      NT idx = (y - start) / a;
-      idx -= floor(idx / extent) * extent;
+      NT idx = (y - start) * a_inv;
+      idx -= floor(idx * extent_inv) * extent;
       // right at the seam the division can round such that the fold leaves idx just outside the interval
       if (idx >= extent) idx -= extent;
       if (idx < NT(0)) idx = NT(0);
@@ -498,7 +503,7 @@ namespace DiFfRG
   private:
     const size_t grid_extent;
     const NT extent;
-    NT a;
+    NT a, a_inv, extent_inv;
   };
 
   /**
@@ -526,7 +531,7 @@ namespace DiFfRG
     LogarithmicCoordinates1D(size_t grid_extent, double start, double stop, double bias)
         : start(start), stop(stop), bias(bias), grid_extent(grid_extent), parent_extent(grid_extent),
           gem1(grid_extent - 1.), gem1inv(1. / (grid_extent - 1.)), a(bias), b((stop - start) / std::expm1(bias)),
-          c(start)
+          c(start), b_inv(std::expm1(bias) / (stop - start)), gem1_a((grid_extent - 1.) / bias)
     {
       if (grid_extent < 2) throw std::runtime_error("LogarithmicCoordinates1D: grid_extent must be > 1");
       if (bias == 0.) throw std::runtime_error("LogarithmicCoordinates1D: bias must be != 0");
@@ -581,7 +586,7 @@ namespace DiFfRG
     NT KOKKOS_FORCEINLINE_FUNCTION backward(const NT &y) const
     {
       using Kokkos::log1p;
-      return log1p((y - c) / b) * gem1 / a;
+      return log1p((y - c) * b_inv) * gem1_a;
     }
 
     /// \f$di/dx\f$ at the coordinate @p y.
@@ -618,14 +623,14 @@ namespace DiFfRG
     LogarithmicCoordinates1D(const LogarithmicCoordinates1D &parent, size_t n)
         : start(parent.start), stop(parent.stop), bias(parent.bias), grid_extent(n),
           parent_extent(parent.parent_extent), gem1(parent.gem1), gem1inv(parent.gem1inv), a(parent.a), b(parent.b),
-          c(parent.c)
+          c(parent.c), b_inv(parent.b_inv), gem1_a(parent.gem1_a)
     {
     }
 
     const size_t grid_extent;
     size_t parent_extent;
     const NT gem1, gem1inv;
-    NT a, b, c;
+    NT a, b, c, b_inv, gem1_a;
   };
 
   /**

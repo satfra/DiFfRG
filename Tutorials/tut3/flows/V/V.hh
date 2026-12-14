@@ -3,15 +3,15 @@
 #include "DiFfRG/physics/integration.hh"
 #include "DiFfRG/physics/interpolation.hh"
 #include "DiFfRG/physics/physics.hh"
+#include "kernel.hh"
 
 namespace DiFfRG
 {
-  template <typename> class V_kernel;
 
   class V_integrator
   {
   public:
-    V_integrator(DiFfRG::QuadratureProvider &quadrature_provider, const DiFfRG::ConfigTree &json);
+    V_integrator(DiFfRG::QuadratureProvider &quadrature_provider, const DiFfRG::ConfigTree &config);
 
     using Regulator = DiFfRG::PolynomialExpRegulator<>;
 
@@ -19,7 +19,10 @@ namespace DiFfRG
 
     Integrator_p2<3, autodiff::real, V_kernel<Regulator>, DiFfRG::TBB_exec> integrator_AD;
 
-    void get(double &dest, const double &k, const double &N, const double &T, const double &m2Pi, const double &m2Sigma);
+    Integrator_p2<3, autodiff::Real<2, double>, V_kernel<Regulator>, DiFfRG::TBB_exec> integrator_AD2;
+
+    void get(double &dest, const double &k, const double &N, const double &T, const double &m2Pi,
+             const double &m2Sigma);
 
     template <typename IT, typename... T> void get(IT &dest, const device::tuple<T...> &args)
     {
@@ -28,6 +31,9 @@ namespace DiFfRG
 
     void get(autodiff::real &dest, const double &k, const double &N, const double &T, const autodiff::real &m2Pi,
              const autodiff::real &m2Sigma);
+
+    void get(autodiff::Real<2, double> &dest, const double &k, const double &N, const double &T,
+             const autodiff::Real<2, double> &m2Pi, const autodiff::Real<2, double> &m2Sigma);
 
   private:
     DiFfRG::QuadratureProvider &quadrature_provider;

@@ -18,6 +18,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -45,26 +46,29 @@ namespace DiFfRG
   template <uint dim, typename VectorType> class OutputFrame
   {
   public:
-    /// Adds FE fields to a field series; see FEOutput::attach. Discards them on a non-writing rank.
-    class FieldCollector
+    /// Adds FE fields on a @p d-dimensional mesh to a field series; see FEOutput::attach. Discards them on a
+    /// non-writing rank.
+    template <uint d> class FieldCollectorOf
     {
     public:
       /// Add a scalar field named @p name.
-      void attach(const DoFHandler<dim> &dof_handler, const VectorType &solution, const std::string &name)
+      void attach(const DoFHandler<d> &dof_handler, const VectorType &solution, const std::string &name)
       {
         if (sink) sink->attach(dof_handler, solution, name);
       }
       /// Add a vector-valued field, one name per component.
-      void attach(const DoFHandler<dim> &dof_handler, const VectorType &solution, const std::vector<std::string> &names)
+      void attach(const DoFHandler<d> &dof_handler, const VectorType &solution, const std::vector<std::string> &names)
       {
         if (sink) sink->attach(dof_handler, solution, names);
       }
 
     private:
-      explicit FieldCollector(FEOutput<dim, VectorType> *sink) : sink(sink) {}
-      FEOutput<dim, VectorType> *sink;
+      explicit FieldCollectorOf(FEOutput<d, VectorType> *sink) : sink(sink) {}
+      FEOutput<d, VectorType> *sink;
       friend class OutputFrame;
     };
+    /// Adds FE fields to a field series of the session's dimension.
+    using FieldCollector = FieldCollectorOf<dim>;
 
     /// Adds one row to a CSV table; see CsvOutput. Discards it on a non-writing rank.
     class TableRecord
@@ -121,9 +125,12 @@ namespace DiFfRG
      *
      * @p name is a single path component and not one of FE, scalars, maps, coordinates.
      */
-    FieldCollector fields(const std::string &name)
+    FieldCollector fields(const std::string &name) { return fields<dim>(name); }
+    /// fields(name) for fields on a mesh of dimension @p d, which may differ from the session's.
+    template <uint d> FieldCollectorOf<d> fields(const std::string &name)
     {
-      return FieldCollector(writes() ? &session.field_output(name) : nullptr);
+      static_assert(d >= 1 && d <= 3, "A field series lives on a mesh of dimension 1, 2 or 3.");
+      return FieldCollectorOf<d>(writes() ? &session.template field_output<d>(name) : nullptr);
     }
     /**
      * @brief The CSV table `<run>_<name>`, e.g. table("data.csv") writes `<run>_data.csv`. Created on first use;
@@ -331,9 +338,18 @@ namespace DiFfRG
 
   private:
     FEOutput<dim, VectorType> &fe_output() { return fe_out; }
-    FEOutput<dim, VectorType> &field_output(const std::string &name);
-    template <typename FieldVectorType>
-    void configure_field_output(FEOutput<dim, FieldVectorType> &sink, const std::string &group_name);
+    template <uint d> FEOutput<d, VectorType> &field_output(const std::string &name);
+    template <uint d, typename FieldVectorType>
+    void configure_field_output(FEOutput<d, FieldVectorType> &sink, const std::string &group_name);
+    /// f(name, output) for every additional field series.
+    template <typename F> void for_each_named_fe_out(const F &f)
+    {
+      const auto each = [&](auto &named) {
+        for (auto &[name, output] : named)
+          f(name, output);
+      };
+      std::apply([&](auto &...named) { (each(named), ...); }, named_fe_outs);
+    }
     CsvOutput &csv(const std::string &name);
     HDF5Output &hdf5(const std::string &name);
     HDF5Output &hdf5();
@@ -363,7 +379,10 @@ namespace DiFfRG
     /// Declared before the sinks that use it, so it is destroyed after them.
     internal::HDF5FrameWriter hdf5_writer;
     FEOutput<dim, VectorType> fe_out;
-    std::map<std::string, FEOutput<dim, VectorType>> named_fe_outs;
+    /// The additional field series, by the dimension of their meshes (1, 2, 3).
+    std::tuple<std::map<std::string, FEOutput<1, VectorType>>, std::map<std::string, FEOutput<2, VectorType>>,
+               std::map<std::string, FEOutput<3, VectorType>>>
+        named_fe_outs;
     std::set<std::string> pending_named_fe_outs;
     std::map<std::string, CsvOutput> csv_files;
 

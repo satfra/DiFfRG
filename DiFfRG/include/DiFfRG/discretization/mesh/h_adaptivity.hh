@@ -62,7 +62,8 @@ namespace DiFfRG
    * - `"curvature"`: \f$\eta_K = \max_c h_K^2\, |\partial^2 u_c|_K / s_c\f$, with \f$h_K\f$ the cell diameter,
    *   \f$|\partial^2 u_c|_K\f$ the size of the second derivative of component \f$c\f$ (FV: of the parabola through
    *   neighbouring averages, Assembler::cell_curvatures; FEM: deal.II's DerivativeApproximation), and \f$s_c\f$ the
-   *   range \f$\max u_c - \min u_c\f$ over the domain. \f$h_K^2 |\partial^2 u|/8\f$ is the deviation of \f$u\f$ from
+   *   range \f$\max u_c - \min u_c\f$ over the domain; \f$c\f$ runs over the components the model's
+   *   curvature_components selects (default: all). \f$h_K^2 |\partial^2 u|/8\f$ is the deviation of \f$u\f$ from
    *   its linear interpolant on the cell, so \f$\eta_K\f$ is about 8 times the relative resolution error. It grows
    *   wherever a kink, a shock or a narrow extremum forms and drops by 4 with each refinement.
    * - `"curvature+model"`: per cell the larger of the two. The model's indicator then only adds refinement the
@@ -391,8 +392,15 @@ namespace DiFfRG
     {
       const auto &dof_handler = discretization.get_dof_handler(0);
       const uint n_components = dof_handler.get_fe().n_components();
+      std::vector<bool> selected(n_components, true);
+      if constexpr (requires { assembler.get_model(); }) {
+        std::array<bool, Discretization::Model::Components::count_fe_functions()> wanted;
+        assembler.get_model().curvature_components(wanted);
+        std::copy(wanted.begin(), wanted.end(), selected.begin());
+      }
       Vector<float> curvature(indicator.size());
       for (uint c = 0; c < n_components; ++c) {
+        if (!selected[c]) continue;
         ComponentMask mask(n_components, false);
         mask.set(c, true);
         double lowest = std::numeric_limits<double>::max(), highest = std::numeric_limits<double>::lowest();

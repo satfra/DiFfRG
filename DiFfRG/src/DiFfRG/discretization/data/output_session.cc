@@ -16,11 +16,11 @@
 namespace DiFfRG
 {
   template <uint dim, typename VectorType>
-  template <typename FieldVectorType>
-  void OutputSession_impl<dim, VectorType>::configure_field_output(FEOutput<dim, FieldVectorType> &sink,
+  template <uint d, typename FieldVectorType>
+  void OutputSession_impl<dim, VectorType>::configure_field_output(FEOutput<d, FieldVectorType> &sink,
                                                                    const std::string &group_name)
   {
-    if constexpr (dim > 0) {
+    if constexpr (d > 0) {
       if (!active || !use_hdf5) return;
 
       // A previous frame may still be using the non-thread-safe HDF5 library. Registration is
@@ -88,7 +88,8 @@ namespace DiFfRG
   }
 
   template <uint dim, typename VectorType>
-  FEOutput<dim, VectorType> &OutputSession_impl<dim, VectorType>::field_output(const std::string &name)
+  template <uint d>
+  FEOutput<d, VectorType> &OutputSession_impl<dim, VectorType>::field_output(const std::string &name)
   {
     const auto checked = OutputPath::checked_relative(name, "field-series name");
     if (checked.has_parent_path())
@@ -97,12 +98,16 @@ namespace DiFfRG
     if (series_name == "FE" || series_name == "scalars" || series_name == "maps" || series_name == "coordinates")
       throw std::invalid_argument("OutputSession::field_output: reserved field-series name '" + series_name + "'.");
 
-    auto found = named_fe_outs.find(series_name);
-    if (found == named_fe_outs.end()) {
-      found =
-          named_fe_outs
-              .try_emplace(series_name, top_folder, output_name + "_" + series_name, output_folder, settings, active)
-              .first;
+    auto &named = std::get<d - 1>(named_fe_outs);
+    auto found = named.find(series_name);
+    if (found == named.end()) {
+      for_each_named_fe_out([&](const std::string &existing, const auto &) {
+        if (existing == series_name)
+          throw std::invalid_argument("OutputSession::field_output: the field series '" + series_name +
+                                      "' already exists on a mesh of another dimension.");
+      });
+      found = named.try_emplace(series_name, top_folder, output_name + "_" + series_name, output_folder, settings, active)
+                  .first;
       configure_field_output(found->second, series_name);
     }
     pending_named_fe_outs.insert(series_name);
@@ -136,11 +141,10 @@ namespace DiFfRG
     for (const auto &[name, csv] : csv_files)
       csv.validate_frame();
 
-    if constexpr (dim > 0) {
-      fe_out.flush(time);
-      for (const auto &name : pending_named_fe_outs)
-        named_fe_outs.at(name).flush(time);
-    }
+    if constexpr (dim > 0) fe_out.flush(time);
+    for_each_named_fe_out([&](const std::string &name, auto &output) {
+      if (pending_named_fe_outs.contains(name)) output.flush(time);
+    });
     {
       internal::ScopedTimer csv_timer(current_frame.csv);
       for (auto &[name, csv] : csv_files)
@@ -151,12 +155,11 @@ namespace DiFfRG
 
     // Drain the sinks' buckets into this frame. Each take_frame_timings() resets, so nothing is
     // counted twice even though FEOutput already folded in the HDF5Output cost it triggered.
-    if constexpr (dim > 0) {
-      current_frame += fe_out.take_frame_timings();
-      for (const auto &name : pending_named_fe_outs)
-        current_frame += named_fe_outs.at(name).take_frame_timings();
-      pending_named_fe_outs.clear();
-    }
+    if constexpr (dim > 0) current_frame += fe_out.take_frame_timings();
+    for_each_named_fe_out([&](const std::string &name, auto &output) {
+      if (pending_named_fe_outs.contains(name)) current_frame += output.take_frame_timings();
+    });
+    pending_named_fe_outs.clear();
     for (auto &[name, hdf] : h5_files)
       current_frame += hdf.take_frame_timings();
   }
@@ -243,13 +246,13 @@ namespace DiFfRG
     } catch (...) {
       drain_error = std::current_exception();
     }
-    for (auto &[name, output] : named_fe_outs) {
+    for_each_named_fe_out([&](const std::string &, auto &output) {
       try {
         output.drain();
       } catch (...) {
         if (!drain_error) drain_error = std::current_exception();
       }
-    }
+    });
     try {
       hdf5_writer.drain();
     } catch (...) {
@@ -276,13 +279,13 @@ namespace DiFfRG
       } catch (...) {
         if (!terminal_error) terminal_error = std::current_exception();
       }
-      for (auto &[name, output] : named_fe_outs) {
+      for_each_named_fe_out([&](const std::string &, auto &output) {
         try {
           output.finish();
         } catch (...) {
           if (!terminal_error) terminal_error = std::current_exception();
         }
-      }
+      });
       // Must happen before h5_files is destroyed: ~HDF5Output closes the file, and that call
       // may not race the worker.
       try {
@@ -312,18 +315,26 @@ namespace DiFfRG
     if (terminal_error) std::rethrow_exception(terminal_error);
   }
 
-  template class OutputSession_impl<0, dealii::Vector<double>>;
-  template class OutputSession_impl<1, dealii::Vector<double>>;
-  template class OutputSession_impl<2, dealii::Vector<double>>;
-  template class OutputSession_impl<3, dealii::Vector<double>>;
-  template class OutputSession_impl<1, dealii::BlockVector<double>>;
-  template class OutputSession_impl<2, dealii::BlockVector<double>>;
-  template class OutputSession_impl<3, dealii::BlockVector<double>>;
+  // field_output<d> is a member template; instantiate it for every dimension of a field series.
+#define DIFFRG_INSTANTIATE_OUTPUT_SESSION(dim, ...)                                                                   \
+  template class OutputSession_impl<dim, __VA_ARGS__>;                                                                 \
+  template FEOutput<1, __VA_ARGS__> &OutputSession_impl<dim, __VA_ARGS__>::field_output<1>(const std::string &);     \
+  template FEOutput<2, __VA_ARGS__> &OutputSession_impl<dim, __VA_ARGS__>::field_output<2>(const std::string &);     \
+  template FEOutput<3, __VA_ARGS__> &OutputSession_impl<dim, __VA_ARGS__>::field_output<3>(const std::string &);
+
+  DIFFRG_INSTANTIATE_OUTPUT_SESSION(0, dealii::Vector<double>)
+  DIFFRG_INSTANTIATE_OUTPUT_SESSION(1, dealii::Vector<double>)
+  DIFFRG_INSTANTIATE_OUTPUT_SESSION(2, dealii::Vector<double>)
+  DIFFRG_INSTANTIATE_OUTPUT_SESSION(3, dealii::Vector<double>)
+  DIFFRG_INSTANTIATE_OUTPUT_SESSION(1, dealii::BlockVector<double>)
+  DIFFRG_INSTANTIATE_OUTPUT_SESSION(2, dealii::BlockVector<double>)
+  DIFFRG_INSTANTIATE_OUTPUT_SESSION(3, dealii::BlockVector<double>)
 
 #ifdef DEAL_II_WITH_PETSC
-  template class OutputSession_impl<0, dealii::PETScWrappers::MPI::Vector>;
-  template class OutputSession_impl<1, dealii::PETScWrappers::MPI::Vector>;
-  template class OutputSession_impl<2, dealii::PETScWrappers::MPI::Vector>;
-  template class OutputSession_impl<3, dealii::PETScWrappers::MPI::Vector>;
+  DIFFRG_INSTANTIATE_OUTPUT_SESSION(0, dealii::PETScWrappers::MPI::Vector)
+  DIFFRG_INSTANTIATE_OUTPUT_SESSION(1, dealii::PETScWrappers::MPI::Vector)
+  DIFFRG_INSTANTIATE_OUTPUT_SESSION(2, dealii::PETScWrappers::MPI::Vector)
+  DIFFRG_INSTANTIATE_OUTPUT_SESSION(3, dealii::PETScWrappers::MPI::Vector)
 #endif
+#undef DIFFRG_INSTANTIATE_OUTPUT_SESSION
 } // namespace DiFfRG

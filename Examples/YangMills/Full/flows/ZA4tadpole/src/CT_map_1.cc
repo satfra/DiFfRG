@@ -1,4 +1,4 @@
-#include "../kernel.hh"
+#include "../kernel_impl.hh"
 
 #include "../ZA4tadpole.hh"
 
