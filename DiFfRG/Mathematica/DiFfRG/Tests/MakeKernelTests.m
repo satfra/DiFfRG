@@ -307,6 +307,9 @@ AUMPTestCase["SplitKernelHeader leaves a body it cannot group in one function", 
     Module[{early = StringReplace[$groupTestHeader, "      _acc += b * k;\n" -> "      if (b > 0.) return a;\n"]},
         AUMPCHECKMessage[SplitKernelHeader[early, "KernelBodyGroups" -> True], SplitKernelHeader::nogroups];
         AUMPCHECKEqual[Quiet[SplitKernelHeader[early, "KernelBodyGroups" -> True], SplitKernelHeader::nogroups], SplitKernelHeader[early, "KernelBodyGroups" -> False]];
+        (* a declaration of several names *)
+        AUMPCHECKMessage[SplitKernelHeader[StringReplace[$groupTestHeader, "const auto b = a * x;" -> "const auto b = a * x, b2 = b;"], "KernelBodyGroups" -> True, "KernelBodyGroupSize" -> 1],
+            SplitKernelHeader::nogroups];
         (* a reference to a local that a later group reads *)
         AUMPCHECKMessage[SplitKernelHeader[StringReplace[$groupTestHeader, "const auto b = a * x;" -> "const auto &b = a;"], "KernelBodyGroups" -> True, "KernelBodyGroupSize" -> 1],
             SplitKernelHeader::nogroups];
@@ -331,4 +334,112 @@ AUMPTestCase["MakeKernel knows KernelBodyGroups", {"make-kernel", "kernel-groups
     AUMPCHECK[MemberQ[Keys[Options[MakeKernel]], "KernelBodyGroups"]];
     AUMPCHECKEqual[OptionValue[MakeKernel, "KernelBodyGroups"], Automatic];
     AUMPCHECKEqual[DiFfRG`CodeTools`MakeKernel`Private`checkKnownOptions[{"KernelBodyGroups" -> True}], Null];
+];
+
+(* sub-kernel functions: a using-directive, a constexpr that reads another, an array, a const local, an accumulator,
+   an output parameter and two blocks *)
+$subkernelTestHeader = "#pragma once
+
+namespace DiFfRG
+{
+  template <typename _Regulator> class s_kernel
+  {
+  public:
+    using Regulator = _Regulator;
+
+    static KOKKOS_INLINE_FUNCTION double kernel(const double &x, const double &k, double &out)
+    {
+      using namespace DiFfRG;
+      constexpr int n = 1;
+      constexpr int m = n + 1;
+      double buf[m];
+      fill(buf, x);
+      const auto a = RB(k, x) * buf[0];
+      double _acc{};
+      { // subkernel 1
+        const auto c = a * x;
+        _acc += c;
+      }
+      { // subkernel 2
+        _acc += a * buf[m - 1] * k;
+        out = _acc;
+      }
+      return _acc;
+    }
+
+    static KOKKOS_INLINE_FUNCTION auto constant(const double &k) { return k; }
+
+  private:
+    static KOKKOS_INLINE_FUNCTION auto RB(const auto &k2, const auto &p2) { return Regulator::RB(k2, p2); }
+  };
+} // namespace DiFfRG
+";
+
+AUMPTestCase["SplitKernelHeader emits sub-kernel functions only when asked", {"make-kernel", "kernel-impl", "subkernel-functions"},
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    Module[{plain = SplitKernelHeader[$subkernelTestHeader], one},
+        AUMPCHECKEqual[OptionValue[SplitKernelHeader, "SubkernelFunctions"], False];
+        AUMPCHECK[StringFreeQ[StringJoin[plain], "_kg" | "noinline"]];
+        AUMPCHECKEqual[SplitKernelHeader[$subkernelTestHeader, "SubkernelFunctions" -> False], plain];
+        (* a body with one block stays as it is *)
+        one = StringReplace[$subkernelTestHeader, "      }\n      { // subkernel 2\n" -> ""];
+        AUMPCHECKEqual[SplitKernelHeader[one, "SubkernelFunctions" -> True], SplitKernelHeader[one]];
+    ];
+];
+
+AUMPTestCase["SplitKernelHeader emits each sub-kernel block as a non-inlined function", {"make-kernel", "kernel-impl", "subkernel-functions"},
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    Module[{header, impl},
+        {header, impl} = SplitKernelHeader[$subkernelTestHeader, "SubkernelFunctions" -> True];
+        AUMPCHECK[StringContainsQ[header, "    struct _kg_kernel;\n    static KOKKOS_INLINE_FUNCTION double kernel(const double &x, const double &k, double &out);"]];
+        AUMPCHECKStringContainsAll[impl, {
+            "template <typename _Regulator>\nstruct s_kernel<_Regulator>::_kg_kernel\n{",
+            (* const arithmetic parameters and const locals by value; the accumulator by value, and returned *)
+            "  template <typename _kgA0, typename _kgA1, typename _kgA2>\n  static __attribute__((noinline)) KOKKOS_FUNCTION auto _kg1(const _kgA0 x, const _kgA1 a, _kgA2 _acc)\n  {\n    using namespace DiFfRG;\n    { // subkernel 1\n      const auto c = a * x;\n      _acc += c;\n    }\n    return _acc;\n  }",
+            (* other parameters and arrays by reference; the constexprs a block reads, and those they read, repeated *)
+            "auto _kg2(const _kgA0 k, _kgA1 &out, _kgA2 &buf, const _kgA3 a, _kgA4 _acc)\n  {\n    using namespace DiFfRG;\n    constexpr int n = 1;\n    constexpr int m = n + 1;\n    { // subkernel 2\n",
+            (* the calls in place of the blocks *)
+            "  double _acc{};\n  _acc = _kg_kernel::_kg1(x, a, _acc);\n  _acc = _kg_kernel::_kg2(k, out, buf, a, _acc);\n  return _acc;\n}"}];
+        AUMPCHECKEqual[StringCount[impl, "__attribute__((noinline))"], 2];
+        AUMPCHECKEqual[StringCount[impl, "constexpr int n = 1;"], 2];
+        (* several accumulators, as for the outputs of MakeKernelGroup: by reference, and nothing returned *)
+        impl = Last @ SplitKernelHeader[StringReplace[$subkernelTestHeader, {"      double _acc{};\n" -> "      double _acc{};\n      double _acc2{};\n",
+            "        out = _acc;\n" -> "        _acc2 += a;\n"}], "SubkernelFunctions" -> True];
+        AUMPCHECKStringContainsAll[impl, {"auto _kg2(const _kgA0 k, _kgA1 &buf, const _kgA2 a, _kgA3 &_acc, _kgA4 &_acc2)\n", "\n  _kg_kernel::_kg2(k, buf, a, _acc, _acc2);\n"}];
+    ];
+];
+
+AUMPTestCase["SplitKernelHeader leaves sub-kernels it cannot outline in the body", {"make-kernel", "kernel-impl", "subkernel-functions"},
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    Module[{alias = StringReplace[$subkernelTestHeader, {"      double _acc{};\n" -> "      using _T = double;\n      _T _acc{};\n", "const auto c = a * x;" -> "const _T c = a * x;"}],
+            early = StringReplace[$subkernelTestHeader, "        out = _acc;\n" -> "        if (_acc > 0.) return a;\n"],
+            (* a repeated constexpr can only read constexprs: a function parameter is no constant expression *)
+            nonconst = StringReplace[$subkernelTestHeader, "      constexpr int n = 1;\n" -> "      const int n0 = 1;\n      constexpr int n = n0;\n"],
+            several = StringReplace[$subkernelTestHeader, "const auto a = RB(k, x) * buf[0];" -> "const auto a = RB(k, x) * buf[0], a2 = a;"], grouped},
+        Do[
+            AUMPCHECKMessage[SplitKernelHeader[h, "SubkernelFunctions" -> True], SplitKernelHeader::nosubfunctions];
+            AUMPCHECKEqual[Quiet[SplitKernelHeader[h, "SubkernelFunctions" -> True], SplitKernelHeader::nosubfunctions], SplitKernelHeader[h]]
+            ,
+            {h, {alias, early, nonconst, several}}];
+        (* such a body is grouped instead, if asked *)
+        grouped = SplitKernelHeader[alias, "KernelBodyGroups" -> True, "KernelBodyGroupSize" -> 1];
+        AUMPCHECK[StringContainsQ[Last[grouped], "_kgres"]];
+        AUMPCHECKEqual[Quiet[SplitKernelHeader[alias, "SubkernelFunctions" -> True, "KernelBodyGroups" -> True, "KernelBodyGroupSize" -> 1], SplitKernelHeader::nosubfunctions], grouped];
+        (* an outlined body is not grouped as well *)
+        AUMPCHECKEqual[SplitKernelHeader[$subkernelTestHeader, "SubkernelFunctions" -> True, "KernelBodyGroups" -> True, "KernelBodyGroupSize" -> 1],
+            SplitKernelHeader[$subkernelTestHeader, "SubkernelFunctions" -> True]];
+    ];
+];
+
+AUMPTestCase["SplitKernelHeader aborts on an invalid SubkernelFunctions", {"make-kernel", "subkernel-functions", "abort"},
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    AUMPCHECKAbort[SplitKernelHeader[$subkernelTestHeader, "SubkernelFunctions" -> Automatic]];
+    AUMPCHECKMessage[CheckAbort[SplitKernelHeader[$subkernelTestHeader, "SubkernelFunctions" -> 1], Null], SplitKernelHeader::badopt];
+];
+
+AUMPTestCase["MakeKernel emits sub-kernel functions by default", {"make-kernel", "subkernel-functions"},
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    AUMPCHECK[MemberQ[Keys[Options[MakeKernel]], "SubkernelFunctions"]];
+    AUMPCHECKEqual[OptionValue[MakeKernel, "SubkernelFunctions"], True];
+    AUMPCHECKEqual[DiFfRG`CodeTools`MakeKernel`Private`checkKnownOptions[{"SubkernelFunctions" -> False}], Null];
 ];

@@ -1,0 +1,14 @@
+Eigen 3.4.0: under HIP with ROCm >= 6, ::hlog(Eigen::half) has no viable overload; convert to __half
+explicitly, as Eigen master does. The line is shared with the CUDA path, where the call is equivalent.
+
+--- a/Eigen/src/Core/arch/Default/Half.h
++++ b/Eigen/src/Core/arch/Default/Half.h
+@@ -666,7 +666,7 @@
+ EIGEN_STRONG_INLINE EIGEN_DEVICE_FUNC half log(const half& a) {
+ #if (defined(EIGEN_HAS_CUDA_FP16) && EIGEN_CUDA_SDK_VER >= 80000 && defined(EIGEN_CUDA_ARCH) && EIGEN_CUDA_ARCH >= 530) || \
+   (defined(EIGEN_HAS_HIP_FP16) && defined(EIGEN_HIP_DEVICE_COMPILE))
+-  return half(::hlog(a));
++  return half(hlog(::__half(a)));
+ #else
+   return half(::logf(float(a)));
+ #endif

@@ -87,6 +87,9 @@ cpmaddpackage(
   3.4.0
   URL
   https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz
+  # HIP with ROCm >= 6 (see the patch header)
+  PATCHES
+  "eigen-3.4.0-hip.patch"
   # Eigen's CMakelists are not intended for library use
   DOWNLOAD_ONLY
   YES)

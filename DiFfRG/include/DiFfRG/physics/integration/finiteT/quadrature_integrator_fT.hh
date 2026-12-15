@@ -326,7 +326,7 @@ namespace DiFfRG
                             // positive and negative Matsubara frequencies
 #ifdef DIFFRG_MATSUBARA_SIGN_LOOP
                             msum = NT{};
-#ifdef __CUDA_ARCH__
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
 #pragma unroll 1
 #endif
                             for (int s = 0; s < 2; ++s)
@@ -397,7 +397,7 @@ namespace DiFfRG
                         else {
 #ifdef DIFFRG_MATSUBARA_SIGN_LOOP
                           msum = NT{};
-#ifdef __CUDA_ARCH__
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
 #pragma unroll 1
 #endif
                           for (int s = 0; s < 2; ++s)
@@ -425,6 +425,42 @@ namespace DiFfRG
       device::array<ctype, sdim> x{};
       if constexpr (sdim > 0) x[0] = Kokkos::fma(scale[0], n[0][i0], start[0]);
       return x;
+    }
+
+    // The device kernels get their box points from the two helpers below instead of looping over the sdim axes
+    // themselves. For sdim == 0 that loop indexes zero-length arrays, whose operator[] is host-only under HIP
+    // (device::array is std::array there), and nvcc does not allow an `if constexpr` guard around the captured
+    // arrays inside a device lambda.
+
+    /// Fill @p x with the box point at axis indices idx[offset], ..., idx[offset + sdim - 1]; returns its weight.
+    template <size_t offset, typename IdxArr, typename NodeArr, typename WeightArr, typename StartArr>
+    KOKKOS_INLINE_FUNCTION static ctype box_node(device::array<ctype, sdim> &x, const IdxArr &idx, const NodeArr &n,
+                                                 const WeightArr &w, const StartArr &start, const StartArr &scale)
+    {
+      ctype weight = 1;
+      if constexpr (sdim > 0)
+        for (int i = 0; i < sdim; ++i) {
+          x[i] = Kokkos::fma(scale[i], n[i][idx[offset + i]], start[i]);
+          weight *= w[i][idx[offset + i]] * scale[i];
+        }
+      return weight;
+    }
+
+    /// As box_node, for a row-major flat node index; on return @p remainder holds the frequency index.
+    template <typename StrideArr, typename NodeArr, typename WeightArr, typename StartArr>
+    KOKKOS_INLINE_FUNCTION static ctype box_node_flat(device::array<ctype, sdim> &x, size_t &remainder,
+                                                      const StrideArr &strides, const NodeArr &n, const WeightArr &w,
+                                                      const StartArr &start, const StartArr &scale)
+    {
+      ctype weight = 1;
+      if constexpr (sdim > 0)
+        for (int d = 0; d < sdim; ++d) {
+          const size_t id = remainder / strides[d];
+          remainder -= id * strides[d];
+          x[d] = Kokkos::fma(scale[d], n[d][id], start[d]);
+          weight *= w[d][id] * scale[d];
+        }
+      return weight;
     }
 
     /**
@@ -536,14 +572,10 @@ namespace DiFfRG
         auto functor = KOKKOS_LAMBDA(const device::array<size_t, dim> &idx, NT &update)
         {
           device::array<ctype, sdim> x;
-          ctype weight = 1;
+          const ctype weight = box_node<0>(x, idx, n, w, start, scale);
           bool is_first = true;
-          for (int i = 0; i < sdim; ++i) {
-            x[i] = Kokkos::fma(scale[i], n[i][idx[i]], start[i]);
-            weight *= w[i][idx[i]] * scale[i];
+          for (int i = 0; i < dim; ++i)
             is_first &= idx[i] == 0;
-          }
-          is_first &= idx[dim - 1] == 0;
           const size_t jt = idx[dim - 1];
           const size_t e = (sdim > 0 ? idx[0] : 0) * n_m + jt;
           update += weight * hoisted_node_value(table + 2 * e, x, device::tuple<>{}, args, m_n[jt], m_w[jt]);
@@ -556,14 +588,10 @@ namespace DiFfRG
         auto functor = KOKKOS_LAMBDA(const device::array<size_t, dim> &idx, NT &update)
         {
           device::array<ctype, sdim> x;
-          ctype weight = 1;
+          const ctype weight = box_node<0>(x, idx, n, w, start, scale);
           bool is_first = true;
-          for (int i = 0; i < sdim; ++i) {
-            x[i] = Kokkos::fma(scale[i], n[i][idx[i]], start[i]);
-            weight *= w[i][idx[i]] * scale[i];
+          for (int i = 0; i < dim; ++i)
             is_first &= idx[i] == 0;
-          }
-          is_first &= idx[dim - 1] == 0;
           const size_t jt = idx[dim - 1];
           // Empty position pack: this overload's caller passes the external position inside `args`.
           update += weight * node_value(x, device::tuple<>{}, args, m_n[jt], m_w[jt], jt < n_tail);
@@ -675,11 +703,7 @@ namespace DiFfRG
             pos[d] = static_cast<pos_ctype>(pos_view(idx[0] * cdim + d));
 
           device::array<ctype, sdim> x;
-          ctype weight = 1;
-          for (int i = 0; i < sdim; ++i) {
-            x[i] = Kokkos::fma(scale[i], n[i][idx[1 + i]], start[i]);
-            weight *= w[i][idx[1 + i]] * scale[i];
-          }
+          const ctype weight = box_node<1>(x, idx, n, w, start, scale);
           const size_t jt = idx[1 + dim - 1];
           const size_t e = (sdim > 0 ? idx[1] : 0) * n_m + jt;
           subview() = weight * hoisted_node_value(table + 2 * e, x, pos, m_args, m_n[jt], m_w[jt]);
@@ -698,11 +722,7 @@ namespace DiFfRG
             pos[d] = static_cast<pos_ctype>(pos_view(idx[0] * cdim + d));
 
           device::array<ctype, sdim> x;
-          ctype weight = 1;
-          for (int i = 0; i < sdim; ++i) {
-            x[i] = Kokkos::fma(scale[i], n[i][idx[1 + i]], start[i]);
-            weight *= w[i][idx[1 + i]] * scale[i];
-          }
+          const ctype weight = box_node<1>(x, idx, n, w, start, scale);
           const size_t jt = idx[1 + dim - 1];
           subview() = weight * node_value(x, pos, m_args, m_n[jt], m_w[jt], jt < n_tail);
         };
@@ -718,11 +738,7 @@ namespace DiFfRG
           const auto pos = coordinates.forward(coordinates.from_linear_index(idx[0]));
 
           device::array<ctype, sdim> x;
-          ctype weight = 1;
-          for (int i = 0; i < sdim; ++i) {
-            x[i] = Kokkos::fma(scale[i], n[i][idx[1 + i]], start[i]);
-            weight *= w[i][idx[1 + i]] * scale[i];
-          }
+          const ctype weight = box_node<1>(x, idx, n, w, start, scale);
           const size_t jt = idx[1 + dim - 1];
           subview() = weight * node_value(x, pos, m_args, m_n[jt], m_w[jt], jt < n_tail);
         };
@@ -887,14 +903,8 @@ namespace DiFfRG
                         const size_t flat = outer * vector_width + inner;
                         if (flat < total) {
                           device::array<ctype, sdim> x;
-                          ctype weight = 1;
                           size_t remainder = flat;
-                          for (int d = 0; d < sdim; ++d) {
-                            const size_t id = remainder / strides[d];
-                            remainder -= id * strides[d];
-                            x[d] = Kokkos::fma(scale[d], nd[d][id], start[d]);
-                            weight *= w[d][id] * scale[d];
-                          }
+                          const ctype weight = box_node_flat(x, remainder, strides, nd, w, start, scale);
                           const size_t jt = remainder;
                           const size_t e = (sdim > 0 ? flat / strides[0] : 0) * n_m + jt;
                           vec_update += weight * hoisted_node_value(table + 2 * e, x, device::tuple<>{}, point_args,
@@ -942,14 +952,8 @@ namespace DiFfRG
       const auto node = KOKKOS_LAMBDA(const size_t flat, const size_t i)->NT
       {
         device::array<ctype, sdim> x;
-        ctype weight = 1;
         size_t remainder = flat;
-        for (int d = 0; d < sdim; ++d) {
-          const size_t id = remainder / strides[d];
-          remainder -= id * strides[d];
-          x[d] = Kokkos::fma(scale[d], nd[d][id], start[d]);
-          weight *= w[d][id] * scale[d];
-        }
+        const ctype weight = box_node_flat(x, remainder, strides, nd, w, start, scale);
         const size_t jt = remainder;
         // References, not copies: a shared argument may be an interpolator (see node_value).
         const auto point_args = device::apply([&](const auto &...a) { return device::tie(a(i)...); }, args);

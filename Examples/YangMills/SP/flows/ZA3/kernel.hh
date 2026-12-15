@@ -10,6 +10,7 @@ namespace DiFfRG
   public:
     using Regulator = _Regulator;
 
+    struct _kg_kernel;
     static KOKKOS_INLINE_FUNCTION double
     kernel(const double &l1, const double &cos1, const double &cos2, const double &p, const double &k,
            const DiFfRG::kernel_handle_t<SplineInterpolator1D<double, FocusedLogCoordinates1D<double>>, double> &ZA3,

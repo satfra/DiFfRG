@@ -8,6 +8,10 @@
 
 using namespace DiFfRG;
 
+// The GPU result is checked against a reference computed with the host's math library; on an AMD GPU
+// (ROCm's device math) the two were seen to differ by 127 eps.
+template <typename ctype> constexpr ctype gpu_precision = std::numeric_limits<ctype>::epsilon() * 1e3;
+
 TEST_CASE("Test template constraints for SplineInterpolator1D", "[interpolator]")
 {
   STATIC_REQUIRE(is_interpolator<SplineInterpolator1D<double, LinCoordinates>>);
@@ -67,9 +71,9 @@ TEMPLATE_TEST_CASE("Test 1D spline interpolation on focused logarithmic coordina
   Kokkos::parallel_reduce(
       "Get one point", Kokkos::RangePolicy(0, n_el),
       KOKKOS_LAMBDA(const uint, T &update) { update += gpu_interpolator(p_pt); }, res_gpu);
-  if (!is_close(res_gpu, res_local, expected_precision))
+  if (!is_close(res_gpu, res_local, gpu_precision<ctype>))
     std::cout << "gpu: " << res_gpu << " local: " << res_local << std::endl;
-  CHECK(is_close(res_gpu, res_local, expected_precision));
+  CHECK(is_close(res_gpu, res_local, gpu_precision<ctype>));
 }
 
 TEMPLATE_TEST_CASE("Test 1D spline interpolation", "[float][double][complex][autodiff]", double, complex<double>,
@@ -148,10 +152,10 @@ TEMPLATE_TEST_CASE("Test GPU 1D spline interpolation", "[float][double][complex]
   constexpr ctype expected_precision = std::numeric_limits<ctype>::epsilon() * 1e2;
   if (!is_close(res_host, res_local, expected_precision))
     std::cout << "host: " << res_host << " local: " << res_local << std::endl;
-  if (!is_close(res_gpu, res_local, expected_precision))
+  if (!is_close(res_gpu, res_local, gpu_precision<ctype>))
     std::cout << "gpu: " << res_gpu << " local: " << res_local << std::endl;
   CHECK(is_close(res_host, res_local, expected_precision));
-  CHECK(is_close(res_gpu, res_local, expected_precision));
+  CHECK(is_close(res_gpu, res_local, gpu_precision<ctype>));
 }
 
 
