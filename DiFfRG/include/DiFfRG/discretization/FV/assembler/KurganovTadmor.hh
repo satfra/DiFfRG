@@ -8,6 +8,7 @@
 #include <array>
 #include <autodiff/forward/real/real.hpp>
 #include <cstddef>
+#include <cstdlib>
 #include <deal.II/base/point.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/timer.h>
@@ -27,6 +28,7 @@
 #include <spdlog/spdlog.h>
 #include <sstream>
 #include <tbb/tbb.h>
+#include <type_traits>
 
 #include <DiFfRG/common/utils.hh>
 #include <DiFfRG/discretization/FV/backend/dealii.hh>
@@ -581,7 +583,7 @@ namespace DiFfRG
           // Not assembled: KT treats the variables as frozen within a Newton step.
         };
 
-        /// The solution at one point for extractors, readouts and tolerances; see reconstruct_readout_solution.
+        /// The solution at one point for extractors, readouts and tolerances.
         struct ReadoutSolution {
           std::array<NumberType, n_components> values{};
           GradientType gradients{};
@@ -589,9 +591,9 @@ namespace DiFfRG
         };
 
         /**
-         * @brief The solution at @p x in @p cell, for the extractors, readouts and abs tolerances: the cell value
-         * reconstructed to @p x with the Reconstructor's gradient, and an unlimited 3-point curvature. Meant only for
-         * single points like these: the curvature is not part of the scheme and must not be wired into the flux path.
+         * @brief The solution at @p x in @p cell, for the readouts and abs tolerances: the cell value reconstructed
+         * to @p x with the Reconstructor's gradient, and an unlimited 3-point curvature. Meant only for single points
+         * like these: the curvature is not part of the scheme and must not be wired into the flux path.
          */
         ReadoutSolution reconstruct_readout_solution(const Iterator &cell, const VectorType &solution_global,
                                                      const Point &x) const
@@ -613,6 +615,115 @@ namespace DiFfRG
         auto evaluate_at(const Point &x, const typename Base::CellIterator &cell, const VectorType &solution) const
         {
           return reconstruct_readout_solution(Iterator(cell), solution, x);
+        }
+
+        /**
+         * @brief The solution and its first two derivatives at @p x, for the extractors (internal::AssemblerCore
+         * interface): the tensor-product cubic whose cell averages are those of the \f$4^d\f$ cells nearest to @p x
+         * (shifted inward at the boundary; fewer along an axis with fewer than 4 cells).
+         *
+         * reconstruct_readout_solution() is cell-wise: its slope and curvature jump by \f$O(h)\f$ where @p x
+         * crosses a cell face. An extractor point moving with the flow would hand these jumps to the variables (e.g.
+         * an anomalous dimension) and from there to the time stepper. Here the stencil changes only at cell centres,
+         * where the value, gradient and hessian jump by \f$O(h^4)\f$, \f$O(h^3)\f$ and \f$O(h^2)\f$.
+         */
+        ReadoutSolution evaluate_extractors_at(const Point &x, const typename Base::CellIterator &cell,
+                                               const VectorType &solution) const
+        {
+          constexpr uint max_points = 4;
+          using MeshCell = std::remove_cvref_t<decltype(mesh_.cells()[0])>;
+          const auto walk = [](const MeshCell *c, const uint axis, const int steps) {
+            for (int s = 0; s < std::abs(steps); ++s) {
+              c = &c->neighbors[2 * axis + (steps > 0)].get();
+              AssertThrow(!c->is_boundary_ghost,
+                          dealii::ExcMessage("KT extractor stencil left the mesh; it requires a rectangular mesh."));
+            }
+            return c;
+          };
+          if constexpr (dim > 1)
+            AssertThrow(!dof_handler.get_triangulation().has_hanging_nodes(),
+                        dealii::ExcMessage("KT extractors need a mesh without hanging nodes in dim > 1."));
+          const MeshCell &centre = mesh_.cells()[cell->active_cell_index()];
+
+          // Per axis: the stencil's first cell (in steps from the centre cell), its size, and the weights that give
+          // the cubic's value, first and second derivative at x from the cell averages along the axis.
+          std::array<int, dim> first{};
+          std::array<uint, dim> count{};
+          std::array<std::array<std::array<NumberType, max_points>, 3>, dim> weights{};
+          for (uint a = 0; a < dim; ++a) {
+            std::array<uint, 2> room{}; // real cells below and above the centre cell, at most max_points - 1
+            for (uint side = 0; side < 2; ++side)
+              for (const MeshCell *c = &centre;
+                   room[side] + 1 < max_points && !c->neighbors[2 * a + side].get().is_boundary_ghost; ++room[side])
+                c = &c->neighbors[2 * a + side].get();
+            count[a] = std::min(max_points, room[0] + room[1] + 1);
+            const int nearest = x[a] < centre.x[a] ? -int(max_points / 2) : 1 - int(max_points / 2);
+            first[a] = std::clamp(nearest, -int(room[0]), int(room[1]) + 1 - int(count[a]));
+
+            // A(j, m): the cell average of ((y - x_a) / h)^m over the j-th cell; its inverse maps averages to the
+            // Taylor coefficients at x_a in units of the centre cell's width h.
+            const auto lower = [a](const MeshCell &c) { return c.faces[2 * a].get().center[a]; };
+            const auto upper = [a](const MeshCell &c) { return c.faces[2 * a + 1].get().center[a]; };
+            const NumberType h = upper(centre) - lower(centre);
+            FullMatrix<NumberType> A(count[a], count[a]);
+            for (uint j = 0; j < count[a]; ++j) {
+              const MeshCell &c = *walk(&centre, a, first[a] + int(j));
+              const NumberType l = (lower(c) - x[a]) / h, r = (upper(c) - x[a]) / h;
+              NumberType r_power = r, l_power = l;
+              for (uint m = 0; m < count[a]; ++m, r_power *= r, l_power *= l)
+                A(j, m) = (r_power - l_power) / ((m + 1) * (r - l));
+            }
+            A.gauss_jordan();
+            for (uint j = 0; j < count[a]; ++j) {
+              weights[a][0][j] = A(0, j);
+              if (count[a] > 1) weights[a][1][j] = A(1, j) / h;
+              if (count[a] > 2) weights[a][2][j] = 2 * A(2, j) / (h * h);
+            }
+          }
+
+          ReadoutSolution result{};
+          uint n_cells = 1;
+          for (uint a = 0; a < dim; ++a)
+            n_cells *= count[a];
+          for (uint flat = 0; flat < n_cells; ++flat) {
+            // The cell's index along every axis, and its weight for the value (order 0) or a derivative (1, 2).
+            std::array<uint, dim> j{};
+            const MeshCell *c = &centre;
+            uint rest = flat;
+            for (uint a = 0; a < dim; ++a) {
+              j[a] = rest % count[a];
+              rest /= count[a];
+              c = walk(c, a, first[a] + int(j[a]));
+            }
+            const auto weight = [&](const std::array<uint, dim> &order) {
+              NumberType w = 1;
+              for (uint a = 0; a < dim; ++a)
+                w *= weights[a][order[a]][j[a]];
+              return w;
+            };
+            std::array<uint, dim> order{};
+            const NumberType w_value = weight(order);
+            Tensor<1, dim, NumberType> w_gradient;
+            Tensor<2, dim, NumberType> w_hessian;
+            for (uint b = 0; b < dim; ++b) {
+              order.fill(0);
+              order[b] = 1;
+              w_gradient[b] = weight(order);
+              for (uint e = 0; e < dim; ++e) {
+                order.fill(0);
+                ++order[b];
+                ++order[e];
+                w_hessian[b][e] = weight(order);
+              }
+            }
+            for (uint comp = 0; comp < n_components; ++comp) {
+              const NumberType u = solution(c->dof_indices[comp]);
+              result.values[comp] += w_value * u;
+              result.gradients[comp] += w_gradient * u;
+              result.hessians[comp] += w_hessian * u;
+            }
+          }
+          return result;
         }
 
         /// The named tuple the model's extract() and readouts see (internal::AssemblerCore interface).

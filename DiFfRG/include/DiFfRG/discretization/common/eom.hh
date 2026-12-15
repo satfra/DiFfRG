@@ -1244,7 +1244,7 @@ namespace DiFfRG
           if (solved)
             direction = qr.solve(rhs);
           else // no Newton step: descend along the gradient of the merit function
-            direction = reduced.transpose() * rhs;
+            direction.noalias() = reduced.transpose() * rhs;
         }
         if (!direction.allFinite() || direction.squaredNorm() == 0.) break;
         double alpha = 1.;

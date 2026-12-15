@@ -3,6 +3,9 @@
 #include <DiFfRG/common/utils.hh>
 #include <DiFfRG/physics/loop_integrals.hh>
 
+#include <map>
+#include <mutex>
+
 namespace DiFfRG
 {
   /**
@@ -17,31 +20,29 @@ namespace DiFfRG
    * with LoopIntegrals::integrate() in `dim` dimensions up to \f$x_\text{extent}\f$, \f$2 x_\text{extent}\f$ and
    * \f$10 x_\text{extent}\f$, giving \f$I_1, I_2, I_3\f$. Starting from \f$x_\text{extent} = 1\f$, it grows
    * \f$x_\text{extent}\f$ by a factor 1.15 until both \f$|I_2 - I_1|/|I_1|\f$ and \f$|I_2 - I_3|/|I_2|\f$ are below
-   * `/integration/x_extent_tolerance` (default \f$10^{-5}\f$).
+   * `x_extent_tolerance`.
    *
    * - A regulator that vanishes for all \f$x > 1\f$, such as LitimRegulator, gives \f$x_\text{extent} = 1\f$.
-   * - The result is computed once per program run for each `Regulator` and `dim`, and then reused: later calls
-   *   ignore their `config`.
+   * - The result is computed once per program run for each `Regulator`, `dim` and tolerance, and then reused.
    * - The integrators pass their own `dim`: the momentum dimension for vacuum integrators, the spacetime dimension
-   *   at finite \f$T\f$ (so that a regulator in \f$q_0^2 + \vec q^{\,2}\f$ is covered too). A larger `dim` weights
-   *   the tail more and gives a larger \f$x_\text{extent}\f$.
+   *   at finite \f$T\f$ (so that a regulator in \f$q_0^2 + \vec q^{\,2}\f$ is covered too), the number of regulated
+   *   axes for IntegratorLat. A larger `dim` weights the tail more and gives a larger \f$x_\text{extent}\f$.
    * - Throws `std::runtime_error` if the tolerance cannot be reached.
-   * - Prints its progress if `/output/verbosity` is above 1.
    *
    * @tparam Regulator provides static `RB(k2, q2)` and `RBdot(k2, q2)`, see regulators.hh
    * @tparam dim dimension of the test integral, \f$\geq 1\f$
-   * @param config parameter file
+   * @param x_extent_tolerance the tolerance described above
+   * @param verbosity progress is printed above 1
    * @return \f$x_\text{extent}\f$, in units of \f$k^2\f$
    */
-  template <typename Regulator, int dim> double optimize_x_extent(const ConfigTree &config)
+  template <typename Regulator, int dim> double optimize_x_extent(const double x_extent_tolerance, const int verbosity)
   {
-    static bool already_run = false;
-    static double x_extent = 1.;
+    static std::mutex mutex;
+    static std::map<double, double> cache;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (const auto it = cache.find(x_extent_tolerance); it != cache.end()) return it->second;
 
-    if (already_run) return x_extent;
-
-    const int verbosity = config.get_int("/output/verbosity", 0);
-    const double x_extent_tolerance = config.get_double_or_warn("/integration/x_extent_tolerance", 1e-5);
+    double x_extent = 1.;
     // Fixed rules, independent of /integration/x_order: they only locate the cutoff of a smooth regulator
     // function, and deal.II builds a QGauss of order n in O(n^2), which would be slow for large x_order.
     constexpr uint order = 256;
@@ -66,10 +67,8 @@ namespace DiFfRG
       if (!is_close(x_test, 0.)) all_zero = false;
     }
     if (all_zero) {
-      x_extent = 1.;
       if (verbosity > 1) std::cout << "x_extent is set to 1.\n" << std::endl;
-      already_run = true;
-      return x_extent;
+      return cache[x_extent_tolerance] = x_extent;
     }
 
     while (eps1 > x_extent_tolerance || eps2 > x_extent_tolerance) {
@@ -95,7 +94,14 @@ namespace DiFfRG
     }
     if (verbosity > 1) std::cout << "Optimizing x_extent done.\n" << std::endl;
 
-    already_run = true;
-    return x_extent;
+    return cache[x_extent_tolerance] = x_extent;
+  }
+
+  /// optimize_x_extent() with the tolerance `/integration/x_extent_tolerance` (default \f$10^{-5}\f$) and the
+  /// verbosity `/output/verbosity` of @p config.
+  template <typename Regulator, int dim> double optimize_x_extent(const ConfigTree &config)
+  {
+    return optimize_x_extent<Regulator, dim>(config.get_double_or_warn("/integration/x_extent_tolerance", 1e-5),
+                                             config.get_int("/output/verbosity", 0));
   }
 } // namespace DiFfRG

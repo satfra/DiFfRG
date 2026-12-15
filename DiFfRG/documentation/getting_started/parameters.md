@@ -190,7 +190,8 @@ Read by the momentum integrators when they are constructed.
 | `matsubara_extent_margin` | double | 1 | Factor on the frequency cutoff of the exact sum. |
 | `map_quantum`, `map_verbose` | double, bool | 0, false | Distribution of `map()` over MPI ranks, see [MPI](mpi.md). |
 
-Lattice integrators additionally read `/integration/lattice/{N_t, N_s, a_t, a_s, q0_symmetric}`.
+Lattice integrators additionally read `/integration/lattice/{N_t, N_s, a_t, a_s}` (required) and, for kernels with a
+regulator window, `/integration/lattice/x_extent_tolerance` (default 1e-10; see `IntegratorLat`).
 
 ## `/output`
 

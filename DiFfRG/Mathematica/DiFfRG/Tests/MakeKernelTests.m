@@ -142,6 +142,59 @@ AUMPTestCase["KernelTraits aborts on a non-Boolean value", {"make-kernel", "kern
     AUMPCHECKAbort[DiFfRG`CodeTools`MakeKernel`Private`kernelTraitMembers[{"matsubara_split" -> "yes"}]];
 ];
 
+AUMPTestCase["KernelTraits emits a list as a std::array", {"make-kernel", "kernel-traits"},
+    AUMPAssume[Length @ PacletFind["FunKit"] > 0, "FunKit is not installed"];
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    AUMPCHECKEqual[
+        DiFfRG`CodeTools`MakeKernel`Private`kernelTraitMembers[{"lattice_even" -> {True, False}, "lattice_permutation_blocks" -> {0, 1, 1}}],
+        {"static constexpr std::array<bool, 2> lattice_even{{true, false}};",
+         "static constexpr std::array<int, 3> lattice_permutation_blocks{{0, 1, 1}};"}
+    ];
+    AUMPCHECKAbort[DiFfRG`CodeTools`MakeKernel`Private`kernelTraitMembers[{"lattice_even" -> {}}]];
+    AUMPCHECKAbort[DiFfRG`CodeTools`MakeKernel`Private`kernelTraitMembers[{"lattice_even" -> {True, 1}}]];
+];
+
+(* LatticeSymmetries: the evenness and exchange checks behind lattice_even and lattice_permutation_blocks *)
+latticeTraits[expr_, given_ : {}] :=
+    DiFfRG`CodeTools`MakeKernel`Private`latticeSymmetryTraits[expr, {"q0", "q1", "q2", "q3"}, given];
+
+AUMPTestCase["LatticeSymmetries finds an isotropic kernel", {"make-kernel", "lattice"},
+    AUMPAssume[Length @ PacletFind["FunKit"] > 0, "FunKit is not installed"];
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    AUMPCHECKEqual[
+        latticeTraits[1 / (m2 + Sin[q0 / 2]^2 + Sin[q1 / 2]^2 + Sin[q2 / 2]^2 + Sin[q3 / 2]^2)],
+        {"lattice_even" -> {True, True, True, True}, "lattice_permutation_blocks" -> {0, 0, 0, 0}}
+    ];
+];
+
+AUMPTestCase["LatticeSymmetries finds odd axes and partial blocks", {"make-kernel", "lattice"},
+    AUMPAssume[Length @ PacletFind["FunKit"] > 0, "FunKit is not installed"];
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    AUMPCHECKEqual[
+        latticeTraits[q0^3 + q1^2 q2^2 + Cos[q3]],
+        {"lattice_even" -> {False, True, True, True}, "lattice_permutation_blocks" -> {0, 1, 1, 2}}
+    ];
+    (* a list of outputs is symmetric only where every output is *)
+    AUMPCHECKEqual[
+        latticeTraits[{q1^2 + q2^2 + q3^2, q1 q2 q3^2}],
+        {"lattice_even" -> {True, False, False, True}, "lattice_permutation_blocks" -> {0, 1, 1, 2}}
+    ];
+];
+
+AUMPTestCase["LatticeSymmetries keeps axes of different boundary conditions apart", {"make-kernel", "lattice"},
+    AUMPAssume[Length @ PacletFind["FunKit"] > 0, "FunKit is not installed"];
+    Needs["DiFfRG`CodeTools`MakeKernel`"];
+    AUMPCHECKEqual[
+        latticeTraits[q0^2 + q1^2 + q2^2 + q3^2, {"lattice_antiperiodic" -> {True, False, False, False}}],
+        {"lattice_even" -> {True, True, True, True}, "lattice_permutation_blocks" -> {0, 1, 1, 1}}
+    ];
+    (* a given trait is neither checked nor emitted again *)
+    AUMPCHECKEqual[
+        latticeTraits[q0^2 + q1^2 + q2^2 + q3^2, {"lattice_even" -> {False, True, True, True}}],
+        {"lattice_permutation_blocks" -> {0, 1, 1, 1}}
+    ];
+];
+
 (* SplitKernelHeader: what leaves the class, what stays, conditionals and namespaces around the definitions *)
 $splitTestHeader = "#pragma once
 

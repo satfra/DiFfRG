@@ -31,6 +31,9 @@ changes listed under "Breaking".
 - Removed `TimeStepperSUNDIALS_ARKode`, `TimeStepperSUNDIALS_IDA_ARKode`, the hand-written `FlowEquations` helpers
   (use generated flows), `string_to_double_array` (use `common/csv.hh`) and the `rapidcsv` dependency.
 - `build.sh` is replaced by `install_diffrg.sh`.
+- `IntegratorLat`: the `q0_symmetric` constructor argument and `/integration/lattice/q0_symmetric` are removed. A kernel
+  declares its symmetries as traits (`lattice_even`, `lattice_antiperiodic`, `lattice_permutation_blocks`,
+  `lattice_regulated`), which `MakeKernel` emits (option `"LatticeSymmetries"`, `"KernelTraits"`).
 
 ### Added
 
@@ -63,6 +66,10 @@ changes listed under "Breaking".
   `DIFFRG_MATSUBARA_SIGN_LOOP` (halves the code of finite-T kernels).
 - Installation: `install_diffrg.sh` wizard, pre-built dependency bundles (`install-diffrg-deps.sh`; Linux x86-64-v3
   CPU, CUDA (sm_70+) and Open MPI variants, experimental macOS arm64), `-DDiFfRG_CUDA_ARCH`, `-DMARCH`.
+- Lattice momentum sums (`IntegratorLat`, d = 1-4): antiperiodic axes, exact symmetry orbits, a regulator window
+  (`/integration/lattice/x_extent_tolerance`), `map_points()` and kernel groups; 10-1000x faster for batched work.
+  Examples `QuarkMesonLatticeLPA` and `QuarkMesonLatticeLPAprime` (the quark-meson model on a 4D lattice with SLAC
+  quarks), `ONLatticeLPA` and `ONLatticeLPAprime` (the O(N) model on a 4D lattice, KT, with an external field).
 - Tutorial 9 (NumTracer kernels). The documentation is one Sphinx site.
 
 ### Changed
@@ -73,6 +80,9 @@ changes listed under "Breaking".
 - One CSV dialect for C++, Python and Julia (`common/csv.hh`): comments and blank lines skipped, non-numbers read as
   NaN, locale-independent.
 - Faster EoM search, extractors and UMFPACK refactorization.
+- KT: the extractors come from a cubic fit to the 4^d cells around the extractor point, smooth as it moves across
+  cells (was the cell's limited slope and 3-point curvature, which jump there and slowed IDA down several-fold in
+  LPA' flows). Readouts are unchanged.
 - The quadrature inventory goes into the run log instead of `<name>_quadrature.log`.
 - The Python package lives in `DiFfRG/python` and is pip-installable.
 - Requires GCC >= 12 (as nvcc host compiler: not GCC 13).

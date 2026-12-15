@@ -2,8 +2,29 @@
 
 #include <DiFfRG/common/kokkos.hh>
 
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <type_traits>
+
+/// @p K, summed with q0 halved iff @p q0_even (the spatial axes always are).
+template <typename K, int d, bool q0_even> struct LatticeQ0Even : K {
+  static constexpr std::array<bool, d> lattice_even = [] {
+    std::array<bool, d> even{};
+    even.fill(true);
+    even[0] = q0_even;
+    return even;
+  }();
+};
+
+/// Call f(std::bool_constant<q0_even>{}), to turn a runtime choice into the trait of LatticeQ0Even.
+template <typename F> void with_q0_even(const bool q0_even, F &&f)
+{
+  if (q0_even)
+    f(std::true_type{});
+  else
+    f(std::false_type{});
+}
 
 /**
  * @brief A separable lattice kernel whose full-zone sum is cheap to compute by brute force.
@@ -12,7 +33,7 @@
  *
  * g_s is even but not lattice-periodic, so a halved spatial sum is only right with the endpoint
  * weights 1, 2, ..., 2, 1. The odd part c q^3 of g_0 only survives a q0 sum over the whole zone
- * n = -N/2 .. N/2 - 1, so c must be 0 when q0 is halved.
+ * n = -N/2 .. N/2 - 1, so c must be 0 when q0 is halved (see LatticeQ0Even).
  *
  * get() form: kernel(q_0, ..., q_{d-1}, c, a_s), constant(c, a_s) = 0.
  * map() form: kernel(q_0, ..., q_{d-1}, p_0, p_1, c, a_s) = f(q) (1 + p_0) + p_1, constant(p_0, p_1, c, a_s) = p_0 p_1.
