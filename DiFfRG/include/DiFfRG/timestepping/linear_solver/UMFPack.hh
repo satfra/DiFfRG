@@ -29,6 +29,8 @@ namespace DiFfRG
      * for every state, so for a given state many stored entries are zero (an FV jacobian of a pure-diffusion model:
      * a third), and each costs fill-in. Dropping them is exact; the pivot order, and so the roundoff, may change.
      * At 400^2 cells of a 2D KT jacobian this halves the LU (101M -> 53M entries) and the factorization time.
+     * The symbolic analysis (fill-reducing ordering) is kept and reused while the pattern of the nonzero entries
+     * stays the same, as for repeated Newton matrices of one mesh.
      * Same interface as dealii::SparseDirectUMFPACK, as far as UMFPack uses it.
      */
     class PrunedSparseDirectUMFPACK
@@ -49,11 +51,11 @@ namespace DiFfRG
 
       void initialize(const dealii::SparseMatrix<double> &matrix)
       {
-        clear();
+        if (numeric) umfpack_dl_free_numeric(&numeric);
         const dealii::types::suitesparse_index n = matrix.m();
         // The rows of A, handed to UMFPACK as columns: it factorizes A^T, and solve() asks for the transpose.
-        Ap.assign(n + 1, 0);
-        Ai.clear();
+        new_Ap.assign(n + 1, 0);
+        new_Ai.clear();
         Ax.clear();
         std::vector<std::pair<dealii::types::suitesparse_index, double>> row;
         for (dealii::types::suitesparse_index r = 0; r < n; ++r) {
@@ -62,15 +64,26 @@ namespace DiFfRG
             if (it->value() != 0.) row.emplace_back(it->column(), it->value());
           std::sort(row.begin(), row.end()); // deal.II stores the diagonal first
           for (const auto &[column, value] : row) {
-            Ai.push_back(column);
+            new_Ai.push_back(column);
             Ax.push_back(value);
           }
-          Ap[r + 1] = Ai.size();
+          new_Ap[r + 1] = new_Ai.size();
         }
-        int status = umfpack_dl_symbolic(n, n, Ap.data(), Ai.data(), Ax.data(), &symbolic, control, nullptr);
-        if (status != UMFPACK_OK) fail("umfpack_dl_symbolic", status);
-        status = umfpack_dl_numeric(Ap.data(), Ai.data(), Ax.data(), symbolic, &numeric, control, nullptr);
-        umfpack_dl_free_symbolic(&symbolic);
+        const bool reuse_symbolic = symbolic && new_Ap == Ap && new_Ai == Ai;
+        Ap.swap(new_Ap);
+        Ai.swap(new_Ai);
+        int status = UMFPACK_OK;
+        if (reuse_symbolic) {
+          status = umfpack_dl_numeric(Ap.data(), Ai.data(), Ax.data(), symbolic, &numeric, control, nullptr);
+          // The ordering was chosen for other values; let a fresh analysis decide before giving up.
+          if (status != UMFPACK_OK && numeric) umfpack_dl_free_numeric(&numeric);
+        }
+        if (!reuse_symbolic || status != UMFPACK_OK) {
+          if (symbolic) umfpack_dl_free_symbolic(&symbolic);
+          status = umfpack_dl_symbolic(n, n, Ap.data(), Ai.data(), Ax.data(), &symbolic, control, nullptr);
+          if (status != UMFPACK_OK) fail("umfpack_dl_symbolic", status);
+          status = umfpack_dl_numeric(Ap.data(), Ai.data(), Ax.data(), symbolic, &numeric, control, nullptr);
+        }
         if (status == UMFPACK_WARNING_singular_matrix)
           throw std::runtime_error("UMFPACK reports that the matrix is singular.");
         if (status != UMFPACK_OK) fail("umfpack_dl_numeric", status);
@@ -108,7 +121,7 @@ namespace DiFfRG
         if (numeric) umfpack_dl_free_numeric(&numeric);
       }
 
-      std::vector<dealii::types::suitesparse_index> Ap, Ai;
+      std::vector<dealii::types::suitesparse_index> Ap, Ai, new_Ap, new_Ai;
       std::vector<double> Ax;
       double control[UMFPACK_CONTROL];
       void *symbolic = nullptr, *numeric = nullptr;

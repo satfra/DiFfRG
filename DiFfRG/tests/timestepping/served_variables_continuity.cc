@@ -16,7 +16,7 @@
 
 using namespace DiFfRG;
 
-// In the stagger coupling (/timestepping/explicit/coupling_mode = 1) IDA is served the explicit variables by
+// In the half_step_ahead coupling (/timestepping/explicit/coupling) IDA is served the explicit variables by
 // extrapolation until the next explicit step is taken, and by interpolation after. Where v bends strongly the two
 // differ, and switching from one to the other is a jump in the served v(t) that IDA's step history cannot follow. The
 // served v(t) must stay continuous: here v relaxes fast, v_dot = lambda (1 - v), with explicit steps of lambda^-1, and
@@ -71,7 +71,7 @@ public:
   mutable std::mutex served_mutex; // source() runs on several threads
 };
 
-TEST_CASE("The variables served to IDA in the stagger coupling are continuous in time",
+TEST_CASE("The variables served to IDA in the half_step_ahead coupling are continuous in time",
           "[timestepping][sundials_ida_boost][abm]")
 {
   DiFfRG::Init();
@@ -97,7 +97,7 @@ TEST_CASE("The variables served to IDA in the stagger coupling are continuous in
            {"maximal_dt", explicit_dt},
            {"abs_tol", 1e-2},
            {"rel_tol", 1e-2},
-           {"coupling_mode", 1}}},
+           {"coupling", "half_step_ahead"}}},
          {"implicit",
           {{"dt", 1e-3}, {"minimal_dt", 1e-9}, {"maximal_dt", 2e-2}, {"abs_tol", 1e-10}, {"rel_tol", 1e-8}}}}},
        {"output", {{"verbosity", 0}, {"vtk", false}}}});

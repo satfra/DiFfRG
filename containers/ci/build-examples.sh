@@ -14,7 +14,11 @@ bundle_dir="${DiFfRG_BUNDLED_DIR:?set DiFfRG_BUNDLED_DIR to an installed depende
 
 examples=(
   "ONfiniteT:Examples/ONfiniteT"
+  "ONLatticeLPA:Examples/ONLatticeLPA"
+  "ONLatticeLPAprime:Examples/ONLatticeLPAprime"
   "QuarkMesonLPAprime:Examples/QuarkMesonLPAprime"
+  "QuarkMesonLatticeLPA:Examples/QuarkMesonLatticeLPA"
+  "QuarkMesonLatticeLPAprime:Examples/QuarkMesonLatticeLPAprime"
   "YangMills_SP:Examples/YangMills/SP"
   "YangMills_Full:Examples/YangMills/Full"
   "FourFermi:Examples/FourFermi"

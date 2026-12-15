@@ -1,5 +1,6 @@
 #define CATCH_CONFIG_MAIN
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <boilerplate/models.hh>
 
@@ -56,8 +57,10 @@ template <typename Model> using HybridAssembler = CG::Assembler<HybridDiscretiza
 
 template <typename Model, typename TimeStepper>
 bool run_hybrid(const std::string &test_name, double expected_precision, double cur_dt = 1e-3, double final_time = 1.0,
-                double output_dt = 5e-2, double impl_max_dt = 1e-1, double impl_rel_tol = 1e-6, int coupling_mode = 0,
-                double expl_max_dt = -1., double expected_stepper_kind = std::numeric_limits<double>::quiet_NaN())
+                double output_dt = 5e-2, double impl_max_dt = 1e-1, double impl_rel_tol = 1e-6,
+                const std::string &coupling = "trailing", double expl_max_dt = -1.,
+                double expected_stepper_kind = std::numeric_limits<double>::quiet_NaN(),
+                const std::string &explicit_method = "abm")
 {
   using namespace dealii;
   DiFfRG::Init();
@@ -95,7 +98,8 @@ bool run_hybrid(const std::string &test_name, double expected_precision, double 
                        {"maximal_dt", expl_max_dt},
                        {"abs_tol", 1e-13},
                        {"rel_tol", 1e-10},
-                       {"coupling_mode", coupling_mode}}},
+                       {"coupling", coupling},
+                       {"method", explicit_method}}},
                      {"implicit",
                       {{"dt", 1e-3},
                        {"minimal_dt", 1e-7},
@@ -127,6 +131,8 @@ bool run_hybrid(const std::string &test_name, double expected_precision, double 
 
   try {
     time_stepper.run(initial_condition, 0., final_time);
+  } catch (const std::invalid_argument &) {
+    throw; // a configuration error, not a failure of the stepper
   } catch (std::exception &e) {
     std::cout << test_name << ": simulation finished with exception " << e.what() << std::endl;
     return false;
@@ -163,7 +169,11 @@ bool run_hybrid(const std::string &test_name, double expected_precision, double 
         valid &= values.size() == columns.size();
         if (values.size() == columns.size()) {
           valid &= values[kind_index] == expected_stepper_kind;
-          valid &= values[stage_index] == static_cast<double>(ImplicitTimestepperStage::main);
+          // IDA has one stage, 0; ESDIRK records the stage the Jacobian was built in, from 1.
+          if (expected_stepper_kind == static_cast<double>(ImplicitTimestepperKind::esdirk))
+            valid &= values[stage_index] >= 1.;
+          else
+            valid &= values[stage_index] == 0.;
         }
       } while (std::getline(table, data_line));
     }
@@ -207,16 +217,28 @@ TEST_CASE("Test SUNDIALS IDA + Boost ABM hybrid stepper", "[timestepping][sundia
 {
   using Model = Testing::ModelHybridRollback<1>;
   using TimeStepper = TimeStepperSUNDIALS_IDA_BoostABM<HybridAssembler<Model>>;
-  REQUIRE(run_hybrid<Model, TimeStepper>("test_sundials_ida_boost_abm", 1e-3, 1e-3, 1., 5e-2, 1e-1, 1e-6, 0, 1e-2,
-                                         static_cast<double>(ImplicitTimestepperKind::ida_boost_abm)));
+  REQUIRE(run_hybrid<Model, TimeStepper>("test_sundials_ida_boost_abm", 1e-3, 1e-3, 1., 5e-2, 1e-1, 1e-6, "trailing",
+                                         1e-2, static_cast<double>(ImplicitTimestepperKind::ida_boost_abm)));
 }
 
 TEST_CASE("Test SUNDIALS IDA + Boost RK hybrid stepper", "[timestepping][sundials_ida_boost][rk]")
 {
   using Model = Testing::ModelHybridRollback<1>;
   using TimeStepper = TimeStepperSUNDIALS_IDA_BoostRK<HybridAssembler<Model>, DefaultLinearSolver, 0>;
-  REQUIRE(run_hybrid<Model, TimeStepper>("test_sundials_ida_boost_rk", 1e-3, 1e-3, 1., 5e-2, 1e-1, 1e-6, 0, 1e-2,
-                                         static_cast<double>(ImplicitTimestepperKind::ida_boost_rk)));
+  REQUIRE(run_hybrid<Model, TimeStepper>("test_sundials_ida_boost_rk", 1e-3, 1e-3, 1., 5e-2, 1e-1, 1e-6, "trailing",
+                                         1e-2, static_cast<double>(ImplicitTimestepperKind::ida_boost_rk)));
+}
+
+TEST_CASE("IDA hybrids reject an unknown coupling and name the admissible ones", "[timestepping][sundials_ida_boost]")
+{
+  using Model = Testing::ModelHybridRollback<1>;
+  using ABM = TimeStepperSUNDIALS_IDA_BoostABM<HybridAssembler<Model>>;
+  using RK = TimeStepperSUNDIALS_IDA_BoostRK<HybridAssembler<Model>, DefaultLinearSolver, 0>;
+  using Catch::Matchers::ContainsSubstring;
+  REQUIRE_THROWS_WITH((run_hybrid<Model, ABM>("test_bad_coupling_abm", 1e-3, 1e-3, 1., 5e-2, 1e-1, 1e-6, "ahead")),
+                      ContainsSubstring("\"ahead\"") && ContainsSubstring("trailing, half_step_ahead or lookahead"));
+  REQUIRE_THROWS_WITH((run_hybrid<Model, RK>("test_bad_coupling_rk", 1e-3, 1e-3, 1., 5e-2, 1e-1, 1e-6, "lookahead")),
+                      ContainsSubstring("\"lookahead\"") && ContainsSubstring("choose trailing"));
 }
 
 // Same problem with the variables integrated inside IDA: covers the variables residual and jacobian under MPI.
@@ -276,31 +298,24 @@ TEST_CASE("Hybrid ABM cur_dt scan on two-way coupled problem", "[timestepping][s
 }
 
 //--------------------------------------------
-// Diagnostic scans comparing the three coupling modes (0 lag / predictor, 1 stagger,
-// 2 predict / lookahead) in the regime they are designed for: dt_implicit << dt_explicit.
-// The explicit step is held large (maximal_dt = 2e-1) and IDA's step small
+// Diagnostic scans comparing the three couplings (trailing, half_step_ahead, lookahead) in the regime they are designed
+// for: dt_implicit << dt_explicit. The explicit step is held large (maximal_dt = 2e-1) and IDA's step small
 // (impl_max_dt = 1e-3), so IDA subsamples each explicit step ~100x. The v-error vs cur_dt
 // is printed for each mode so the modes can be compared directly from the log. Non-gating.
 //--------------------------------------------
-
-namespace
-{
-  const char *coupling_mode_name(int m) { return m == 0 ? "lag" : (m == 1 ? "stagger" : "predict"); }
-} // namespace
 
 TEST_CASE("Hybrid ABM coupling-mode scan, dt_impl<<dt_expl, two-way",
           "[timestepping][sundials_ida_boost][abm][.][scan][modes]")
 {
   using Model = Testing::ModelHybridTwoWay<1>;
   using TimeStepper = TimeStepperSUNDIALS_IDA_BoostABM<HybridAssembler<Model>>;
-  for (int mode : {0, 1, 2})
+  for (const std::string coupling : {"trailing", "half_step_ahead", "lookahead"})
     for (double cur_dt : {1e-1, 5e-2, 2.5e-2}) {
-      const std::string tag =
-          "test_modes_twoway_" + std::string(coupling_mode_name(mode)) + "_" + std::to_string(cur_dt);
+      const std::string tag = "test_modes_twoway_" + coupling + "_" + std::to_string(cur_dt);
       run_hybrid<Model, TimeStepper>(tag, /*tol=*/1e-30, /*cur_dt=*/cur_dt,
                                      /*final_time=*/1.0, /*output_dt=*/5e-2,
                                      /*impl_max_dt=*/1e-3, /*impl_rel_tol=*/1e-6,
-                                     /*coupling_mode=*/mode, /*expl_max_dt=*/2e-1);
+                                     /*coupling=*/coupling, /*expl_max_dt=*/2e-1);
     }
 }
 
@@ -309,63 +324,62 @@ TEST_CASE("Hybrid ABM coupling-mode scan, dt_impl<<dt_expl, smooth",
 {
   using Model = Testing::ModelHybridSmooth<1>;
   using TimeStepper = TimeStepperSUNDIALS_IDA_BoostABM<HybridAssembler<Model>>;
-  for (int mode : {0, 1, 2})
+  for (const std::string coupling : {"trailing", "half_step_ahead", "lookahead"})
     for (double cur_dt : {1e-1, 5e-2, 2.5e-2}) {
-      const std::string tag =
-          "test_modes_smooth_" + std::string(coupling_mode_name(mode)) + "_" + std::to_string(cur_dt);
+      const std::string tag = "test_modes_smooth_" + coupling + "_" + std::to_string(cur_dt);
       run_hybrid<Model, TimeStepper>(tag, /*tol=*/1e-30, /*cur_dt=*/cur_dt,
                                      /*final_time=*/1.0, /*output_dt=*/5e-2,
                                      /*impl_max_dt=*/1e-3, /*impl_rel_tol=*/1e-6,
-                                     /*coupling_mode=*/mode, /*expl_max_dt=*/2e-1);
+                                     /*coupling=*/coupling, /*expl_max_dt=*/2e-1);
     }
 }
 
 // Weak explicit<-implicit coupling: the explicit variable is nearly autonomous, so the
-// arrow-1 extrapolation that destabilises mode 1 on the stiff two-way model should be
+// arrow-1 extrapolation that destabilises half_step_ahead on the stiff two-way model should be
 // harmless here. This isolates how the v-serving choice affects the *implicit* (u)
-// accuracy in the dt_impl<<dt_expl regime, and checks mode 2 specifically.
+// accuracy in the dt_impl<<dt_expl regime, and checks lookahead specifically.
 TEST_CASE("Hybrid ABM coupling-mode scan, dt_impl<<dt_expl, weak coupling",
           "[timestepping][sundials_ida_boost][abm][.][scan][modes]")
 {
   using Model = Testing::ModelHybridWeakCoupling<1>;
   using TimeStepper = TimeStepperSUNDIALS_IDA_BoostABM<HybridAssembler<Model>>;
-  for (int mode : {0, 1, 2})
+  for (const std::string coupling : {"trailing", "half_step_ahead", "lookahead"})
     for (double cur_dt : {1e-1, 5e-2, 2.5e-2}) {
-      const std::string tag = "test_modes_weak_" + std::string(coupling_mode_name(mode)) + "_" + std::to_string(cur_dt);
+      const std::string tag = "test_modes_weak_" + coupling + "_" + std::to_string(cur_dt);
       run_hybrid<Model, TimeStepper>(tag, /*tol=*/1e-30, /*cur_dt=*/cur_dt,
                                      /*final_time=*/1.0, /*output_dt=*/5e-2,
                                      /*impl_max_dt=*/1e-3, /*impl_rel_tol=*/1e-6,
-                                     /*coupling_mode=*/mode, /*expl_max_dt=*/2e-1);
+                                     /*coupling=*/coupling, /*expl_max_dt=*/2e-1);
     }
 }
 
 // Stress test: severely under-resolved one-way coupling (smooth model, K=2) at very
-// coarse explicit steps so K*cur_dt = O(1). This is the regime where STAGGER's output
-// riding on half-step-EXTRAPOLATED coupling should overshoot, while LAG's interpolated
-// coupling stays bounded -- i.e. where LAG can beat STAGGER. Non-gating diagnostic.
+// coarse explicit steps so K*cur_dt = O(1). This is the regime where half_step_ahead's output
+// riding on half-step-EXTRAPOLATED coupling should overshoot, while trailing's interpolated
+// coupling stays bounded -- i.e. where trailing can beat half_step_ahead. Non-gating diagnostic.
 TEST_CASE("Hybrid ABM coupling-mode scan, stiff under-resolved one-way",
           "[timestepping][sundials_ida_boost][abm][.][scan][stiff]")
 {
   using Model = Testing::ModelHybridSmooth<1>;
   using TimeStepper = TimeStepperSUNDIALS_IDA_BoostABM<HybridAssembler<Model>>;
-  for (int mode : {0, 1, 2})
+  for (const std::string coupling : {"trailing", "half_step_ahead", "lookahead"})
     for (double cur_dt : {5e-1, 2.5e-1, 1.25e-1}) {
-      const std::string tag = "test_stiff_" + std::string(coupling_mode_name(mode)) + "_" + std::to_string(cur_dt);
+      const std::string tag = "test_stiff_" + coupling + "_" + std::to_string(cur_dt);
       run_hybrid<Model, TimeStepper>(tag, /*tol=*/1e-30, /*cur_dt=*/cur_dt,
                                      /*final_time=*/1.0, /*output_dt=*/5e-1,
                                      /*impl_max_dt=*/1e-3, /*impl_rel_tol=*/1e-6,
-                                     /*coupling_mode=*/mode, /*expl_max_dt=*/1.0);
+                                     /*coupling=*/coupling, /*expl_max_dt=*/1.0);
     }
 }
 
-TEST_CASE("Hybrid ABM mode 2 (lookahead) handles weak explicit<-implicit coupling",
+TEST_CASE("Hybrid ABM lookahead coupling handles weak explicit<-implicit coupling",
           "[timestepping][sundials_ida_boost][abm][diag]")
 {
   using Model = Testing::ModelHybridWeakCoupling<1>;
   using TimeStepper = TimeStepperSUNDIALS_IDA_BoostABM<HybridAssembler<Model>>;
   REQUIRE(run_hybrid<Model, TimeStepper>("test_diag_abm_weak_predict", /*tol=*/1e-3, /*cur_dt=*/5e-2,
                                          /*final_time=*/1.0, /*output_dt=*/5e-2, /*impl_max_dt=*/1e-3,
-                                         /*impl_rel_tol=*/1e-6, /*coupling_mode=*/2, /*expl_max_dt=*/2e-1));
+                                         /*impl_rel_tol=*/1e-6, /*coupling=*/"lookahead", /*expl_max_dt=*/2e-1));
 }
 
 TEST_CASE("Hybrid RK stepper retains accuracy on smooth problem at ~1 substep per IDA step",
@@ -413,4 +427,49 @@ TEST_CASE("Hybrid RK stepper handles two-way FEM <-> variable coupling", "[times
   REQUIRE(run_hybrid<Model, TimeStepper>("test_diag_rk_twoway", /*tol=*/1e-3, /*cur_dt=*/1e-2,
                                          /*final_time=*/1.0, /*output_dt=*/5e-2,
                                          /*impl_max_dt=*/5e-2));
+}
+
+//--------------------------------------------
+// ESDIRK for the FEM block with the explicit variables beside it, in both couplings and with both kinds of explicit
+// method. Same gates as the IDA hybrids above.
+//--------------------------------------------
+
+TEST_CASE("ESDIRK hybrid stepper", "[timestepping][sundials_ida_boost][esdirk]")
+{
+  const double esdirk = static_cast<double>(ImplicitTimestepperKind::esdirk);
+  SECTION("rollback, ABM, half step ahead")
+  {
+    using Model = Testing::ModelHybridRollback<1>;
+    using TimeStepper = TimeStepperESDIRK<HybridAssembler<Model>>;
+    REQUIRE(run_hybrid<Model, TimeStepper>("test_esdirk_rollback_abm", 1e-3, 1e-3, 1., 5e-2, 1e-1, 1e-6,
+                                           "half_step_ahead", 1e-2, esdirk));
+  }
+  SECTION("rollback, RK45, trailing")
+  {
+    using Model = Testing::ModelHybridRollback<1>;
+    using TimeStepper = TimeStepperESDIRK<HybridAssembler<Model>>;
+    REQUIRE(run_hybrid<Model, TimeStepper>("test_esdirk_rollback_rk45", 1e-3, 1e-3, 1., 5e-2, 1e-1, 1e-6, "trailing",
+                                           1e-2, esdirk, "rk45"));
+  }
+  SECTION("two-way, ABM, half step ahead")
+  {
+    using Model = Testing::ModelHybridTwoWay<1>;
+    using TimeStepper = TimeStepperESDIRK<HybridAssembler<Model>>;
+    REQUIRE(run_hybrid<Model, TimeStepper>("test_esdirk_twoway_abm", 1e-3, 1e-2, 1., 5e-2, 5e-2, 1e-6,
+                                           "half_step_ahead", -1., esdirk));
+  }
+  SECTION("two-way, RK78, trailing")
+  {
+    using Model = Testing::ModelHybridTwoWay<1>;
+    using TimeStepper = TimeStepperESDIRK<HybridAssembler<Model>>;
+    REQUIRE(run_hybrid<Model, TimeStepper>("test_esdirk_twoway_rk78", 1e-3, 1e-2, 1., 5e-2, 5e-2, 1e-6, "trailing", -1.,
+                                           esdirk, "rk78"));
+  }
+  SECTION("weak coupling, explicit steps much longer than the implicit ones")
+  {
+    using Model = Testing::ModelHybridWeakCoupling<1>;
+    using TimeStepper = TimeStepperESDIRK<HybridAssembler<Model>>;
+    REQUIRE(run_hybrid<Model, TimeStepper>("test_esdirk_weak", 1e-3, 5e-2, 1., 5e-2, 1e-3, 1e-6, "half_step_ahead",
+                                           2e-1, esdirk));
+  }
 }

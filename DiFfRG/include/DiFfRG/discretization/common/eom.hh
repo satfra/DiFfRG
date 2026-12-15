@@ -158,10 +158,13 @@ namespace DiFfRG
     {
     public:
       using Box = std::pair<dealii::Point<dim>, dealii::Point<dim>>;
+      // Names the base class for the non-virtual has_hanging_nodes() call below: the distributed
+      // override is an MPI collective. (clang rejects spelling it dealii::Triangulation<dim>:: there.)
+      using SerialTriangulation = dealii::Triangulation<dim>;
 
       explicit EoMMeshGeometry(const dealii::Triangulation<dim> &triangulation)
           : triangulation(&triangulation), boxes(triangulation.n_active_cells()), cells(boxes.size()),
-            hanging_nodes(triangulation.dealii::Triangulation<dim>::has_hanging_nodes()), vertex_cache(triangulation)
+            hanging_nodes(triangulation.SerialTriangulation::has_hanging_nodes()), vertex_cache(triangulation)
       {
         for (const auto &cell : triangulation.active_cell_iterators()) {
           const auto index = cell->active_cell_index();
@@ -1241,7 +1244,7 @@ namespace DiFfRG
           if (solved)
             direction = qr.solve(rhs);
           else // no Newton step: descend along the gradient of the merit function
-            direction = reduced.transpose() * rhs;
+            direction.noalias() = reduced.transpose() * rhs;
         }
         if (!direction.allFinite() || direction.squaredNorm() == 0.) break;
         double alpha = 1.;

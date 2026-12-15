@@ -1,40 +1,43 @@
 #pragma once
 
 // standard library
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <string>
 
 #include <DiFfRG/common/math.hh>
+#include <spdlog/fmt/fmt.h>
 
 namespace DiFfRG
 {
   /**
-   * @brief Step-size control for the Newton-based implicit steppers (TimeStepperImplicitEuler, TimeStepperTRBDF2);
-   * base class of TC_PI.
+   * @brief Step-size control for steppers with their own Newton iteration (TimeStepperESDIRK); base class of TC_PI.
    *
    * Calls the step function, advances the time, keeps the step in [min_dt, max_dt] and ends exactly at max_t.
    * Output is the caller's business. When the suggested step falls below min_dt, the step min_dt is taken and accepted
-   * even if Newton does not converge. This base class keeps the step size constant and aborts on the first failed step;
-   * TC_PI adapts it. Throws if the time does not advance for more than 10 steps.
+   * even if Newton does not converge; after 10 such steps in a row advance() throws, since the flow is then not
+   * resolved at min_dt, unless min_dt = max_dt fixes the step. This base class keeps the step size constant and aborts
+   * on the first failed step; TC_PI adapts it. Throws if the time does not advance for more than 10 steps.
    *
-   * @tparam NEWT the solver; must provide set_ignore_nonconv(bool) and get_error().
+   * @tparam Stepper provides get_error(), the error measure of the last attempt, and set_ignore_nonconv(bool), which
+   * tells it to accept the next attempt whatever its error and Newton convergence.
    */
-  template <typename NEWT> class TC_Default
+  template <typename Stepper> class TC_Default
   {
   public:
     /**
-     * @param newton_ the solver, see NEWT.
+     * @param stepper_ the stepper, see Stepper.
      * @param alg_order_ order of the time discretization, used by TC_PI.
      * @param t_ start time.
      * @param max_t_ final time.
      * @param dt_ initial step.
      * @param min_dt_, max_dt_ bounds of the step.
      */
-    TC_Default(NEWT &newton_, unsigned int alg_order_, double t_, double max_t_, double dt_, double min_dt_,
+    TC_Default(Stepper &stepper_, unsigned int alg_order_, double t_, double max_t_, double dt_, double min_dt_,
                double max_dt_)
-        : newton(newton_), alg_order(alg_order_), t(t_), max_t(max_t_), sug_dt(dt_), min_dt(min_dt_), max_dt(max_dt_),
-          cur_dt(sug_dt), last_t(t_), stuck(0), fin(false)
+        : stepper(stepper_), alg_order(alg_order_), t(t_), max_t(max_t_), sug_dt(dt_), min_dt(min_dt_), max_dt(max_dt_),
+          cur_dt(std::min(dt_, max_t_ - t_)), last_t(t_), stuck(0), forced(0), fin(t_ >= max_t_)
     {
     }
 
@@ -72,16 +75,17 @@ namespace DiFfRG
         last_t = t;
       }
 
-      // should the suggested timestep be below the minimum timestep, tell the solver that it should
+      // should the suggested timestep be below the minimum timestep, tell the stepper that it should
       // accept even timesteps which do not fulfill the convergence criterion (otherwise the evolution would just stop)
-      newton.set_ignore_nonconv(false);
+      stepper.set_ignore_nonconv(false);
       if (sug_dt < min_dt) {
+        ++forced;
         cur_dt = min_dt;
-        newton.set_ignore_nonconv(true);
-      } else if (sug_dt > max_dt)
-        cur_dt = max_dt;
-      else
-        cur_dt = sug_dt;
+        stepper.set_ignore_nonconv(true);
+      } else {
+        forced = 0;
+        cur_dt = std::min(sug_dt, max_dt);
+      }
 
       // do not over-step the final time
       if (t + cur_dt > max_t) cur_dt = max_t - t;
@@ -92,6 +96,10 @@ namespace DiFfRG
       if (stuck > 10) {
         throw std::runtime_error("Timestepping got stuck at t = " + std::to_string(t));
       }
+      if (!fin && forced > 10 && min_dt < max_dt)
+        throw std::runtime_error(fmt::format(
+            "Timestepping failed at t = {}: the step has to fall below minimal_dt = {} for 10 steps in a row", t,
+            min_dt));
     }
 
   protected:
@@ -107,10 +115,10 @@ namespace DiFfRG
       throw std::runtime_error("Timestepping failed. Error: \n" + std::string(e.what()));
     }
 
-    NEWT &newton;
+    Stepper &stepper;
     unsigned int alg_order;
     double t, max_t, sug_dt, min_dt, max_dt, cur_dt, last_t;
-    unsigned int stuck;
+    unsigned int stuck, forced;
 
     bool fin;
   };

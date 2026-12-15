@@ -33,8 +33,8 @@ cmake <DiFfRG source> -DMPI=ON -DCMAKE_INSTALL_PREFIX=<prefix>    # superbuild d
 A library build configured from `DiFfRG/` against an existing bundle inherits the bundle's MPI setting. See
 [Installation](installation.md#build-options).
 
-Some timesteppers have no distributed implementation (`TimeStepperBoostABM`, `TimeStepperBoostRK*`, implicit
-Euler, TR-BDF2); see [Timesteppers](timesteppers.md). For a pure-variable system with an explicit stepper, use
+Some timesteppers have no distributed implementation (`TimeStepperBoostABM`, `TimeStepperBoostRK*`, `TimeStepperRK`,
+`TimeStepperExplicitEuler`); see [Timesteppers](timesteppers.md). For a pure-variable system with an explicit stepper, use
 `RectangularMeshSerial` or no mesh at all.
 
 ## Launching

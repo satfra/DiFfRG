@@ -27,14 +27,13 @@ namespace DiFfRG
    * The Adams method is the one of TimeStepperBoostABM_impl: with /timestepping/explicit/error_control its step
    * adapts to /timestepping/explicit/abs_tol and rel_tol, up to min(explicit/dt, explicit/maximal_dt).
    *
-   * /timestepping/explicit/coupling_mode (int, default 1) sets how the value of \f$v\f$ that IDA sees is obtained:
-   * - 0: extrapolated from the last explicit steps. Cheapest; the error of the \f$u \leftarrow v\f$ coupling does
-   *   not decrease below a floor set by the explicit step.
-   * - 1: the explicit steps run half a step ahead of IDA, so \f$v\f$ is interpolated, while the explicit method
-   *   extrapolates \f$u\f$ by at most half a step.
-   * - 2: like 0, but \f$v\f$ for IDA comes from a second, look-ahead explicit integration, interpolated to the
-   *   requested time. Most accurate, at the cost of a second set of evaluations of \f$D\f$.
-   * Other values behave like 0.
+   * /timestepping/explicit/coupling sets how the value of \f$v\f$ that IDA sees is obtained:
+   * - `trailing`: extrapolated from the last explicit steps, which trail IDA. Cheapest; the error of the
+   *   \f$u \leftarrow v\f$ coupling does not decrease below a floor set by the explicit step.
+   * - `half_step_ahead` (default): the explicit steps run half a step ahead of IDA, so \f$v\f$ is interpolated, while
+   *   the explicit method extrapolates \f$u\f$ by at most half a step.
+   * - `lookahead`: like `trailing`, but \f$v\f$ for IDA comes from a second, look-ahead explicit integration,
+   *   interpolated to the requested time. Most accurate, at the cost of a second set of evaluations of \f$D\f$.
    *
    * Reads /timestepping/implicit and /timestepping/explicit, see abstract_timestepper.hh.
    *

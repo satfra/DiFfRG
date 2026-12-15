@@ -2589,3 +2589,109 @@ TEST_CASE("KT flux and diffusion_flux receive extractors and variables", "[FV][K
     for (auto it = j_tuple.begin(row); it != j_tuple.end(row); ++it)
       CHECK(it->value() == Catch::Approx(j_hard(row, it->column())).margin(1e-14));
 }
+
+namespace
+{
+  /// The polynomial sum_t c_t x^{i_t} y^{j_t}, its cell averages and its derivatives up to second order.
+  struct TensorCubic {
+    std::vector<std::tuple<double, unsigned int, unsigned int>> terms;
+
+    static double power(const double x, const unsigned int n) { return n == 0 ? 1. : std::pow(x, n); }
+    static double mean_power(const double l, const double r, const unsigned int n)
+    {
+      return (power(r, n + 1) - power(l, n + 1)) / ((n + 1) * (r - l));
+    }
+    /// d^n/dx^n x^m
+    static double derivative(const double x, const unsigned int m, const unsigned int n)
+    {
+      if (n > m) return 0.;
+      double factor = 1.;
+      for (unsigned int k = 0; k < n; ++k)
+        factor *= m - k;
+      return factor * power(x, m - n);
+    }
+    template <int dim> double average(const Point<dim> &lower, const Point<dim> &upper) const
+    {
+      double sum = 0.;
+      for (const auto &[c, i, j] : terms)
+        sum += c * mean_power(lower[0], upper[0], i) * (dim > 1 ? mean_power(lower[dim - 1], upper[dim - 1], j) : 1.);
+      return sum;
+    }
+    /// d^{nx}/dx^{nx} d^{ny}/dy^{ny} at p
+    template <int dim> double at(const Point<dim> &p, const unsigned int nx, const unsigned int ny) const
+    {
+      double sum = 0.;
+      for (const auto &[c, i, j] : terms)
+        sum += c * derivative(p[0], i, nx) * (dim > 1 ? derivative(p[dim - 1], j, ny) : (ny == 0 ? 1. : 0.));
+      return sum;
+    }
+  };
+
+  /// Sets the cell averages of @p f and checks that the KT extractor evaluation reproduces f and its first two
+  /// derivatives at a few points in every cell, the boundary cells included.
+  template <typename Assembler, typename Discretization>
+  void check_extractor_cubic(const Assembler &assembler, const Discretization &discretization, const TensorCubic &f)
+  {
+    constexpr int dim = Discretization::dim;
+    const auto &dof_handler = discretization.get_dof_handler();
+    typename Discretization::VectorType solution(dof_handler.n_dofs());
+    std::vector<types::global_dof_index> dofs(1);
+    for (const auto &cell : dof_handler.active_cell_iterators()) {
+      cell->get_dof_indices(dofs);
+      solution[dofs[0]] = f.average(cell->vertex(0), cell->vertex(GeometryInfo<dim>::vertices_per_cell - 1));
+    }
+    for (const auto &cell : dof_handler.active_cell_iterators())
+      for (const double s : {0.1, 0.5, 0.8}) {
+        Point<dim> x = cell->vertex(0);
+        for (int a = 0; a < dim; ++a)
+          x[a] += s * cell->extent_in_direction(a);
+        const auto e = assembler.evaluate_extractors_at(x, cell, solution);
+        CHECK(e.values[0] == Catch::Approx(f.at(x, 0, 0)).margin(1e-12));
+        CHECK(e.gradients[0][0] == Catch::Approx(f.at(x, 1, 0)).margin(1e-10));
+        CHECK(e.hessians[0][0][0] == Catch::Approx(f.at(x, 2, 0)).margin(1e-8));
+        if constexpr (dim > 1) {
+          CHECK(e.gradients[0][1] == Catch::Approx(f.at(x, 0, 1)).margin(1e-10));
+          CHECK(e.hessians[0][0][1] == Catch::Approx(f.at(x, 1, 1)).margin(1e-8));
+          CHECK(e.hessians[0][1][0] == Catch::Approx(f.at(x, 1, 1)).margin(1e-8));
+          CHECK(e.hessians[0][1][1] == Catch::Approx(f.at(x, 0, 2)).margin(1e-8));
+        }
+      }
+  }
+} // namespace
+
+TEST_CASE("KT extractors reproduce cubics from cell averages", "[FV][KT][EoM]")
+{
+  ensure_logger();
+
+  SECTION("1D, non-uniform")
+  {
+    using Model = ResidualContributionModel;
+    using Discretization = DiFfRG::FV::Discretization<Model, DiFfRG::RectangularMeshSerial<1>, NumberType>;
+    using Assembler = DiFfRG::FV::KurganovTadmor::Assembler<Discretization, Model>;
+    auto json = make_fv_test_json();
+    json.set_string("/discretization/grid/x_grid", "0:0.05:0.3,0.3:0.1:0.7,0.7:0.15:1");
+    Model model;
+    DiFfRG::RectangularMeshSerial<1> mesh{DiFfRG::Config::ConfigurationMesh<1>(json)};
+    Discretization discretization(mesh, json);
+    Assembler assembler(discretization, model, json);
+    check_extractor_cubic(assembler, discretization, TensorCubic{{{1., 0, 0}, {2., 1, 0}, {-3., 2, 0}, {5., 3, 0}}});
+  }
+
+  SECTION("2D, non-uniform")
+  {
+    using Model = DiFfRG::Testing::ModelBurgers2DKT;
+    using Discretization = DiFfRG::FV::Discretization<Model, DiFfRG::RectangularMeshSerial<2>, NumberType>;
+    using Assembler = DiFfRG::FV::KurganovTadmor::Assembler<Discretization, Model>;
+    auto json = make_kt_boundary_json();
+    json.set_string("/discretization/grid/x_grid", "0:0.1:0.4,0.4:0.2:1");
+    json.set_string("/discretization/grid/y_grid", "0:0.2:1");
+    DiFfRG::Testing::PhysicalParameters prm;
+    Model model(prm);
+    DiFfRG::RectangularMeshSerial<2> mesh{DiFfRG::Config::ConfigurationMesh<2>(json)};
+    Discretization discretization(mesh, json);
+    Assembler assembler(discretization, model, json);
+    check_extractor_cubic(assembler, discretization,
+                          TensorCubic{{{1., 0, 0}, {1., 1, 0}, {-2., 3, 0}, {0.5, 0, 2}, {-1., 0, 3}, {3., 1, 1},
+                                       {-2., 2, 3}}});
+  }
+}

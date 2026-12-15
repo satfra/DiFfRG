@@ -270,23 +270,20 @@ TEST_CASE("Timestepper Jacobian state tracks accepted steps and retries", "[time
 {
   TimestepperJacobianDiagnosticsState state;
 
-  const auto initial =
-      state.make_build(7, ImplicitTimestepperKind::implicit_euler, ImplicitTimestepperStage::main, 0.25, 1., 1., 0.25);
+  const auto initial = state.make_build(7, ImplicitTimestepperKind::esdirk, 1, 0.25, 1., 0.25, 0.25);
   CHECK(initial.jacobian_build_id == 7);
   CHECK(initial.step == 0.);
   CHECK(initial.retry_index == 0.);
   CHECK(std::isnan(initial.last_h));
 
   state.finish_attempt(false, 0.25);
-  const auto retry =
-      state.make_build(8, ImplicitTimestepperKind::implicit_euler, ImplicitTimestepperStage::main, 0.1, 1., 1., 0.1);
+  const auto retry = state.make_build(8, ImplicitTimestepperKind::esdirk, 1, 0.1, 1., 0.1, 0.1);
   CHECK(retry.step == 0.);
   CHECK(retry.retry_index == 1.);
   CHECK(std::isnan(retry.last_h));
 
   state.finish_attempt(true, 0.1);
-  const auto next =
-      state.make_build(9, ImplicitTimestepperKind::trbdf2, ImplicitTimestepperStage::trapezoidal, 0.2, 1., 1., 0.1);
+  const auto next = state.make_build(9, ImplicitTimestepperKind::esdirk, 2, 0.2, 1., 0.1, 0.1);
   CHECK(next.step == 1.);
   CHECK(next.retry_index == 0.);
   CHECK(next.last_h == 0.1);

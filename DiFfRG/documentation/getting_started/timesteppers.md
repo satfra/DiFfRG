@@ -20,15 +20,14 @@ model's `dt_variables`.
 | `TimeStepperSUNDIALS_IDA` | implicit, adaptive BDF (order 1–5) | yes | yes, implicit | **The default choice.** Handles algebraic equations (a mass term without $\partial_t u$), MPI, mesh adaptivity. |
 | `TimeStepperSUNDIALS_IDA_BoostABM` | IDA for $u$, explicit Adams–Bashforth–Moulton for $v$ | yes | yes, explicit | For FE + variables when $D$ is expensive (momentum integrals): $D$ is never evaluated inside Newton iterations or for the Jacobian. |
 | `TimeStepperSUNDIALS_IDA_BoostRK54`, `..._BoostRK78` | IDA for $u$, adaptive explicit Runge–Kutta for $v$ | yes | yes, explicit | As above, with an embedded Runge–Kutta pair for $v$. |
+| `TimeStepperESDIRK` | adaptive ESDIRK for $u$ (implicit Euler, TR-BDF2, 4th or 5th order), explicit ABM or Runge–Kutta for $v$ | yes | yes, explicit | One-step alternative to IDA: not tested with algebraic equations, but cheap restarts and mesh adaptations (no order ramp-up), and more robust at loose tolerances. IDA is usually 1.1–1.5x faster at the same accuracy. |
 | `TimeStepperBoostABM` | explicit Adams–Bashforth–Moulton (order 8), optional step control | yes | yes | Pure-variable systems (momentum-dependent truncations without field dependence). Serial only. |
 | `TimeStepperBoostRK54`, `TimeStepperBoostRK78` | adaptive explicit Runge–Kutta | yes | yes | Serial only, no mesh adaptivity. |
 | `TimeStepperRK` | fixed-step explicit Runge–Kutta | no | yes | Pure-variable systems only. |
 | `TimeStepperExplicitEuler` | forward Euler, fixed step | yes | no | Mainly for testing. |
-| `TimeStepperImplicitEuler` | backward Euler, adaptive | yes | no | First order; mainly for testing and comparison. Serial only. |
-| `TimeStepperTRBDF2` | TR-BDF2, adaptive, second order | yes | no | Serial only. |
 
-Explicit steppers read `/timestepping/explicit`, implicit ones `/timestepping/implicit`, and the IDA + Boost
-hybrids read both; see the [parameter reference](parameters.md#timestepping).
+Explicit steppers read `/timestepping/explicit`, implicit ones `/timestepping/implicit`, and the hybrids (IDA +
+Boost, and ESDIRK for flows with variables) read both; see the [parameter reference](parameters.md#timestepping).
 
 Some guidance:
 
@@ -39,9 +38,14 @@ Some guidance:
   ([Tutorials 5](../tutorials/tut5.md) and [8](../tutorials/tut8.md) use one). With plain IDA, every Jacobian and Newton iteration would re-evaluate all momentum integrals.
 - For a pure-variable system ([Tutorial 4](../tutorials/tut4.md)), `TimeStepperBoostABM` needs two evaluations of
   the right-hand side per step and is usually the cheapest. Use IDA if the system is stiff.
-- The hybrids have three ways of coupling the explicit and implicit sector, chosen by
-  `/timestepping/explicit/coupling_mode` (ABM only); see
-  {doc}`TimeStepperSUNDIALS_IDA_BoostABM_impl </doxygen/DiFfRG/html/classDiFfRG_1_1TimeStepperSUNDIALS__IDA__BoostABM__impl>`.
+- `TimeStepperESDIRK` picks its method by `/timestepping/implicit/esdirk_method`: `esdirk4` (default) is the
+  fastest at the usual tolerances; `euler` and `trbdf2` are first and second order and mainly useful for comparison.
+  It is not tested with algebraic equations (a mass term without $\partial_t u$); use IDA for those.
+- The hybrids couple the explicit and implicit sector in one of three ways, chosen by
+  `/timestepping/explicit/coupling`: `half_step_ahead` (default; IDA + ABM and ESDIRK), `trailing` (all hybrids) or
+  `lookahead` (IDA + ABM only); see
+  {doc}`TimeStepperSUNDIALS_IDA_BoostABM_impl </doxygen/DiFfRG/html/classDiFfRG_1_1TimeStepperSUNDIALS__IDA__BoostABM__impl>`
+  and {doc}`TimeStepperESDIRK_impl </doxygen/DiFfRG/html/classDiFfRG_1_1TimeStepperESDIRK__impl>`.
 
 ## Linear solvers
 

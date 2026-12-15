@@ -40,8 +40,10 @@
 #endif
 #include <tbb/tbb.h>
 
-#ifdef KOKKOS_ENABLE_CUDA
+#if defined(KOKKOS_ENABLE_CUDA)
 #include <cuda_runtime.h>
+#elif defined(KOKKOS_ENABLE_HIP)
+#include <hip/hip_runtime_api.h>
 #endif
 
 #ifdef __linux__
@@ -124,8 +126,19 @@ namespace DiFfRG
       bool watchdog_cancel = false;
     };
 
-    /// Length of the PCI bus id string CUDA returns, e.g. "0000:65:00.0".
+    /// Length of the PCI bus id string the GPU runtime returns, e.g. "0000:65:00.0".
     constexpr int bus_id_len = 16;
+
+    // The few GPU runtime calls select_device() needs, for whichever backend Kokkos was built with.
+#if defined(KOKKOS_ENABLE_CUDA)
+    bool gpu_device_count(int &n) { return cudaGetDeviceCount(&n) == cudaSuccess; }
+    bool gpu_bus_id(char *id, int len, int device) { return cudaDeviceGetPCIBusId(id, len, device) == cudaSuccess; }
+    constexpr const char *gpu_visible_devices_env = "CUDA_VISIBLE_DEVICES";
+#elif defined(KOKKOS_ENABLE_HIP)
+    bool gpu_device_count(int &n) { return hipGetDeviceCount(&n) == hipSuccess; }
+    bool gpu_bus_id(char *id, int len, int device) { return hipDeviceGetPCIBusId(id, len, device) == hipSuccess; }
+    constexpr const char *gpu_visible_devices_env = "ROCR_VISIBLE_DEVICES";
+#endif
 
 #if defined(DiFfRG_KERNEL_ARCH) && defined(DiFfRG_BUNDLE_ARCH)
     // Kokkos determines "the" compiled architecture by launching a probe kernel that reads
@@ -484,18 +497,18 @@ namespace DiFfRG
      */
     int select_device([[maybe_unused]] const unsigned int local_rank, [[maybe_unused]] const unsigned int local_size)
     {
-#ifdef KOKKOS_ENABLE_CUDA
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP)
       int n_devices = 0;
-      if (cudaGetDeviceCount(&n_devices) != cudaSuccess || n_devices <= 0) return -1;
+      if (!gpu_device_count(n_devices) || n_devices <= 0) return -1;
 
       const int device = static_cast<int>(local_rank % static_cast<unsigned int>(n_devices));
       if (local_size <= 1) return device;
 
       char bus_id[bus_id_len] = {};
-      if (cudaDeviceGetPCIBusId(bus_id, bus_id_len, device) != cudaSuccess) return device;
+      if (!gpu_bus_id(bus_id, bus_id_len, device)) return device;
 
       // Gather every node-local rank's bus id and look for duplicates. This is the only way to see
-      // through CUDA_VISIBLE_DEVICES, which renumbers devices per process.
+      // through CUDA_VISIBLE_DEVICES / ROCR_VISIBLE_DEVICES, which renumber devices per process.
       MPI_Comm node_comm = MPI::split_shared(MPI_COMM_WORLD);
       std::vector<char> all_ids(static_cast<size_t>(local_size) * bus_id_len, '\0');
       std::vector<int> counts(local_size, bus_id_len);
@@ -520,7 +533,7 @@ namespace DiFfRG
                   << " The run is still correct, but those ranks time-slice the device and each\n"
                   << " costs several hundred MB of extra context, so it will NOT scale.\n"
                   << " Launch with one GPU per rank (e.g. Slurm --gpus-per-task=1), or set\n"
-                  << " CUDA_VISIBLE_DEVICES per rank.\n"
+                  << " " << gpu_visible_devices_env << " per rank.\n"
                   << "=========================================================================\n"
                   << std::endl;
       }
@@ -668,7 +681,7 @@ namespace DiFfRG
       // again nor installs a finalize hook into its vector pools (see release_vector_pools).
       //
       // num_threads configures only Kokkos' host execution backend, which is Serial unless the
-      // build enabled KOKKOS_THREADS; it never restricts CUDA kernel parallelism. It is passed
+      // build enabled KOKKOS_THREADS; it never restricts GPU kernel parallelism. It is passed
       // anyway so that a build which does enable that backend still respects the budget.
 #if defined(DiFfRG_KERNEL_ARCH) && defined(DiFfRG_BUNDLE_ARCH)
       // Drop Kokkos' architecture warning while it initializes; see kokkos_arch_warning above for why.

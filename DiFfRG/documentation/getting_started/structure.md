@@ -16,7 +16,7 @@ DiFfRG follows a **Model → Discretization → Assembler → TimeStepper → Ou
 
 4. **TimeStepper** — Evolves the discretized system in RG time. Options include:
    - *Explicit*: Forward Euler, Boost Runge-Kutta, Adams-Bashforth-Moulton
-   - *Implicit*: SUNDIALS IDA, implicit Euler, TRBDF2
+   - *Implicit*: SUNDIALS IDA, ESDIRK (implicit Euler, TR-BDF2, 4th and 5th order)
    - The linear solver of the implicit steppers (UMFPack, GMRES, ...) is a template argument; see [Timesteppers](timesteppers.md).
 
 5. **Output** — An `OutputSession` writes the solution and the model's readouts to HDF5, VTK and CSV files at regular RG-time intervals; see [Output](output.md).

@@ -88,11 +88,13 @@ namespace DiFfRG
    *
    * A device-to-*pageable*-host `cudaMemcpyAsync` is synchronous in practice, because the driver
    * must bounce it through its own pinned buffer; copying into this space instead is what makes an
-   * asynchronous result copy actually asynchronous. Falls back to ordinary host memory when there
-   * is no CUDA backend, where the distinction does not exist.
+   * asynchronous result copy actually asynchronous (likewise for `hipMemcpyAsync`). Falls back to
+   * ordinary host memory without a GPU backend, where the distinction does not exist.
    */
-#ifdef KOKKOS_ENABLE_CUDA
+#if defined(KOKKOS_ENABLE_CUDA)
   using PinnedHost_memory = Kokkos::CudaHostPinnedSpace;
+#elif defined(KOKKOS_ENABLE_HIP)
+  using PinnedHost_memory = Kokkos::HIPHostPinnedSpace;
 #else
   using PinnedHost_memory = CPU_memory;
 #endif
@@ -240,10 +242,21 @@ namespace DiFfRG
   // Getting ranges to iterate over
   // ------------------------------------------------
   // Pin launch bounds. Without __launch_bounds__ ptxas cannot see the block size and pins registers
-  // differently; measured ~3-14% slower across the YangMills flow set on sm_89, results identical
-  // (numtracer/gpubench/FINDINGS.md). Override with -DDIFFRG_LAUNCH_BOUNDS=N.
+  // differently; measured ~3-14% slower across larger kernels on sm_89, results identical
+  // Override with -DDIFFRG_LAUNCH_BOUNDS=N.
 #ifndef DIFFRG_LAUNCH_BOUNDS
 #define DIFFRG_LAUNCH_BOUNDS 128
+#endif
+  // The second LaunchBounds parameter. On AMD GPUs Kokkos turns it into a minimum of waves per SIMD, i.e. a cap of
+  // 256/N VGPRs. Without it large vertex kernels take all 256 and run one wave per SIMD, which hides
+  // no memory latency. On NVIDIA it made no difference (A100, H100), on AMD there was a minor improvement.
+  // Override with -DDIFFRG_LAUNCH_MIN_BLOCKS=N; 0 is none.
+#ifndef DIFFRG_LAUNCH_MIN_BLOCKS
+#ifdef KOKKOS_ENABLE_HIP
+#define DIFFRG_LAUNCH_MIN_BLOCKS 2
+#else
+#define DIFFRG_LAUNCH_MIN_BLOCKS 0
+#endif
 #endif
   namespace internal
   {
@@ -256,10 +269,12 @@ namespace DiFfRG
     };
 #else
     template <int dim, typename ExecutionSpace> struct KokkosNDRangeHelper {
-      using type = Kokkos::MDRangePolicy<Kokkos::Rank<dim>, ExecutionSpace, Kokkos::LaunchBounds<DIFFRG_LAUNCH_BOUNDS>>;
+      using type = Kokkos::MDRangePolicy<Kokkos::Rank<dim>, ExecutionSpace,
+                                         Kokkos::LaunchBounds<DIFFRG_LAUNCH_BOUNDS, DIFFRG_LAUNCH_MIN_BLOCKS>>;
     };
     template <typename ExecutionSpace> struct KokkosNDRangeHelper<1, ExecutionSpace> {
-      using type = Kokkos::RangePolicy<ExecutionSpace, Kokkos::LaunchBounds<DIFFRG_LAUNCH_BOUNDS>>;
+      using type =
+          Kokkos::RangePolicy<ExecutionSpace, Kokkos::LaunchBounds<DIFFRG_LAUNCH_BOUNDS, DIFFRG_LAUNCH_MIN_BLOCKS>>;
     };
 #endif
   } // namespace internal

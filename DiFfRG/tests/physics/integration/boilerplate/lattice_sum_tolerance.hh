@@ -7,13 +7,13 @@
 /**
  * @brief How many weights an IntegratorLat<dim>D sums.
  *
- * A halved axis of extent N visits n = 0 .. N/2, i.e. N/2 + 1 points; q0 is halved only when
- * q0_symmetric is set, every further axis always.
+ * A halved axis of extent N visits n = 0 .. N/2, i.e. N/2 + 1 points; q0 is halved only when the
+ * kernel is declared even in it, every further axis always.
  */
 constexpr std::size_t lattice_sum_terms(const unsigned int dim, const unsigned int size0, const unsigned int size1,
-                                        const bool q0_symmetric)
+                                        const bool q0_even)
 {
-  std::size_t n = q0_symmetric ? size0 / 2u + 1u : size0;
+  std::size_t n = q0_even ? size0 / 2u + 1u : size0;
   for (unsigned int d = 1; d < dim; ++d)
     n *= size1 / 2u + 1u;
   return n;

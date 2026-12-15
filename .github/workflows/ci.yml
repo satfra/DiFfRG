@@ -41,6 +41,8 @@ env:
   DIFFRG_BUNDLE_VARIANT: linux-x86_64-v3-cpu
   # GitHub-hosted ubuntu-latest runners for public repos have 4 vCPUs.
   DIFFRG_BUILD_JOBS: 4
+  # Some test sources need over 5 GB each to compile; four at once exhaust the runner's 16 GB.
+  DIFFRG_TEST_BUILD_JOBS: 3
   DIFFRG_TEST_JOBS: 4
   DIFFRG_EXAMPLE_JOBS: 4
   # The packages a bundle needs from the host (as in containers/release/test/ubuntu24.04.Dockerfile).
@@ -193,7 +195,8 @@ jobs:
             -DDIFFRG_TEST=ON \
             -DDIFFRG_DOCS=OFF \
             -DMARCH=none
-          cmake --build DiFfRG/bin -j "${{ env.DIFFRG_BUILD_JOBS }}"
+          cmake --build DiFfRG/bin --target DiFfRG -j "${{ env.DIFFRG_BUILD_JOBS }}"
+          cmake --build DiFfRG/bin -j "${{ env.DIFFRG_TEST_BUILD_JOBS }}"
 
       # Runs only when the build succeeded (default fail-fast). Uses `set +e` so a
       # test failure doesn't abort here -- we record the result, publish the badge,

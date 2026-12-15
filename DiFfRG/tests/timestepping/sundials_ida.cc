@@ -3,9 +3,9 @@
 #define CATCH_CONFIG_MAIN
 #include <catch2/catch_test_macros.hpp>
 
+#include <DiFfRG/common/init.hh>
 #include <boilerplate/kt_models.hh>
 #include <boilerplate/timestepping.hh>
-#include <DiFfRG/common/init.hh>
 
 using namespace DiFfRG;
 
@@ -26,7 +26,7 @@ TEST_CASE("Test SUNDIALS IDA with DG constant model", "[timestepping][constant][
   using TimeStepper = TimeStepperSUNDIALS_IDA<Assembler>;
   REQUIRE(run<Model, Discretization, Assembler, TimeStepper>("test_sundials_ida_constant_dg", 1e-9,
                                                              "jacobian_diagnostics.csv",
-                                                             static_cast<double>(ImplicitTimestepperKind::ida), {0.}));
+                                                             static_cast<double>(ImplicitTimestepperKind::ida), {0u}));
 }
 TEST_CASE("Test SUNDIALS IDA with DG exponential model", "[timestepping][exponential][sundials_ida][dg]")
 {

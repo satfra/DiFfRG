@@ -85,8 +85,8 @@ batch) or a `std::vector`, with exactly `dest.size()` entries. `dest[i]` is the 
 argument taken at index `i`. A shared value or a column of another number type is converted, e.g. a `double` into
 an AD argument.
 
-`map_points` is available for the vacuum integrators (`Integrator_p2*`) and the finite-temperature ones
-(`Integrator_fT_p2*`), but not for the lattice integrators. It is rank-local: unlike `map()`, it may be called
+`map_points` is available for the vacuum integrators (`Integrator_p2*`), the finite-temperature ones
+(`Integrator_fT_p2*`) and the lattice integrators (`IntegratorLat*`). It is rank-local: unlike `map()`, it may be called
 from inside assembly.
 
 ## Writing `evaluate_batch` (CG)
@@ -208,7 +208,8 @@ template <typename Out, typename Batch> void evaluate_batch(Out &out, const Batc
 - The three calls see three different batch types, and `evaluate_batch` is compiled for each. Only the
   diffusion traces carry third derivatives (`batch.third_derivatives(c, d0, d1, d2)`, 1D only), so code that reads
   them must be guarded by `if constexpr (Batch::with_third)`, not by `out.requested(...)`.
-- The extractors stay plain numbers under AD: KT keeps them frozen within a Newton step.
+- The extractors stay plain numbers under AD: KT keeps them frozen within a Newton step. KT evaluates them from a
+  cubic fit to the $4^d$ cells around the extractor point, so they change smoothly as the point moves across cells.
 - The source sees the hessians (the diagonal stencil curvature) unless the model declares
   `static constexpr bool use_hessians = false`.
 

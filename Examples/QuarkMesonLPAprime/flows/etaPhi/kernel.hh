@@ -10,6 +10,7 @@ namespace DiFfRG
   public:
     using Regulator = _Regulator;
 
+    struct _kg_kernel;
     static KOKKOS_INLINE_FUNCTION auto kernel(const double &l1, const double &cos1, const double &l0, const double &k,
                                               const double &p, const double &p0f, const double &Nf, const double &Nc,
                                               const double &T, const double &muq, const auto &etaQ, const auto &etaPhi,

@@ -8,6 +8,7 @@
  * - LinearInterpolator1D, LinearInterpolator2D, LinearInterpolator3D (or LinearInterpolatorND, chosen by dimension):
  *   (multi-)linear interpolation. Supports periodic axes.
  * - PeriodicCubicInterpolator3D: as LinearInterpolator3D, but cubic (and smooth) along periodic axes.
+ * - CubicInterpolator3D: as LinearInterpolator3D, but cubic along a chosen set of axes, bounded or periodic.
  * - SplineInterpolator1D: cubic spline in one variable.
  * - SplineInterpolator1DStack: one cubic spline in \f$x\f$ per value of a second, stacked variable \f$s\f$ (e.g. a
  *   Matsubara frequency), linear between them; called as `f(s, x)`.

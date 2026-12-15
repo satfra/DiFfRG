@@ -107,6 +107,8 @@ namespace DiFfRG
      *  - `prepare_point_evaluation(solution)`, called before any evaluate_at() of extract() and readouts() (LDG
      *    builds its levels there);
      *  - `extractor_sample(solution)`, the SolutionSample handed to a model's extractor_point;
+     *  - `evaluate_extractors_at(x, cell, solution)`, the evaluation the extractors are computed from (by default
+     *    evaluate_at(); KT replaces its cell-wise reconstruction by one that is smooth in @p x);
      *  - `extractors_see_derivatives`: whether extract_with_jacobian() also differentiates by the derivatives and
      *    hessians, i.e. whether the tuple's slots 1 and 2 are those (not for LDG, where they are levels).
      *
@@ -367,7 +369,7 @@ namespace DiFfRG
         const auto [x, x_cell] =
             cached ? std::pair(cached->x, cached->x_cell) : resolve_extractor_point(EoM, cell, solution);
         if (search_EoM && !cached) cache_points(postprocess, EoM, cell, x, x_cell);
-        const auto e = derived().evaluate_at(x, x_cell, solution);
+        const auto e = derived().evaluate_extractors_at(x, x_cell, solution);
         model.extract(data, x, derived().solution_tie(e, nothing, variables));
       }
 
@@ -397,7 +399,7 @@ namespace DiFfRG
             cached ? std::pair(cached->x, cached->x_cell) : resolve_extractor_point(EoM, EoM_cell, solution);
         if (!cached) cache_points(true, EoM, EoM_cell, x, cell);
 
-        const auto e = derived().evaluate_at(x, cell, solution);
+        const auto e = derived().evaluate_extractors_at(x, cell, solution);
         const auto solution_tuple = derived().solution_tie(e, nothing, variables);
         model.extract(data, x, solution_tuple);
 
@@ -456,6 +458,10 @@ namespace DiFfRG
                                  CellCentreReadout<dim, VectorType>(solution, dof_handler, mapping, &centre_shapes));
       }
       static constexpr bool extractors_see_derivatives = true;
+      auto evaluate_extractors_at(const Point<dim> &x, const CellIterator &cell, const VectorType &solution) const
+      {
+        return derived().evaluate_at(x, cell, solution);
+      }
 
       /**
        * @brief The part of reinit() every assembler shares: the hanging-node and the model's affine constraints of
@@ -598,7 +604,7 @@ namespace DiFfRG
             Extractors extracted = this->coupling.values ? *this->coupling.values : Extractors{};
             if constexpr (Components::count_extractors() > 0) {
               const auto [x, x_cell] = this->resolve_extractor_point(EoM, cell, solution);
-              const auto e = this->derived().evaluate_at(x, x_cell, solution);
+              const auto e = this->derived().evaluate_extractors_at(x, x_cell, solution);
               Extractors computed{};
               this->model.extract(computed, x, this->derived().solution_tie(e, this->nothing, variables));
               for (size_t k = 0; k < computed.size(); ++k)

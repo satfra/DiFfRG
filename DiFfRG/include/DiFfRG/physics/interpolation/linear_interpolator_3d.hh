@@ -57,30 +57,52 @@ namespace DiFfRG
                corner110 * tx * ty * (1 - tz) + corner111 * tx * ty * tz;
     }
 
-    /// The stencil of one axis of periodic_cubic_3d_at: two points with linear weights on a bounded
-    /// axis, four points with Catmull-Rom weights on a periodic one.
-    template <bool periodic, typename CT> struct AxisStencil {
-      static constexpr int n = periodic ? 4 : 2;
+    /// Bit a set if axis a of the 3D coordinates is periodic: the cubic axes of PeriodicCubicInterpolator3D.
+    template <typename Coordinates>
+    inline constexpr unsigned periodic_axes_v = (is_periodic_axis_v<Coordinates, 0> ? 1u : 0u) |
+                                                (is_periodic_axis_v<Coordinates, 1> ? 2u : 0u) |
+                                                (is_periodic_axis_v<Coordinates, 2> ? 4u : 0u);
+
+    /// The stencil of one axis of cubic_3d_at: two points with linear weights, or four with Catmull-Rom weights.
+    template <bool cubic, typename CT> struct AxisStencil {
+      static constexpr int n = cubic ? 4 : 2;
       size_t idx[n];
       CT w[n];
     };
 
-    template <bool periodic, typename CT>
-    KOKKOS_FORCEINLINE_FUNCTION AxisStencil<periodic, CT> make_axis_stencil(CT idx, const size_t n)
+    template <bool cubic, bool periodic, typename CT>
+    KOKKOS_FORCEINLINE_FUNCTION AxisStencil<cubic, CT> make_axis_stencil(CT idx, const size_t n)
     {
       const auto s = make_interpolation_stencil<periodic>(idx, n);
-      AxisStencil<periodic, CT> a;
-      if constexpr (periodic) {
+      AxisStencil<cubic, CT> a;
+      if constexpr (cubic) {
         // Cubic Hermite with central-difference node slopes (f[i+1] - f[i-1]) / 2: C^1 across nodes
         const CT t = s.t, t2 = t * t, t3 = t2 * t;
-        a.idx[0] = (s.lower + n - 1) % n;
-        a.idx[1] = s.lower;
-        a.idx[2] = s.upper;
-        a.idx[3] = (s.upper + 1) % n;
         a.w[0] = CT(0.5) * (-t + 2 * t2 - t3);
         a.w[1] = CT(0.5) * (2 - 5 * t2 + 3 * t3);
         a.w[2] = CT(0.5) * (t + 4 * t2 - 3 * t3);
         a.w[3] = CT(0.5) * (t3 - t2);
+        a.idx[1] = s.lower;
+        a.idx[2] = s.upper;
+        if constexpr (periodic) {
+          a.idx[0] = (s.lower + n - 1) % n;
+          a.idx[3] = (s.upper + 1) % n;
+        } else {
+          // A missing outer node is the linear extrapolation of the two inner ones, f[-1] = 2 f[0] - f[1] and
+          // f[n] = 2 f[n-1] - f[n-2]: one-sided slopes in the first and last cell.
+          a.idx[0] = s.lower == 0 ? s.lower : s.lower - 1;
+          a.idx[3] = s.upper == n - 1 ? s.upper : s.upper + 1;
+          if (s.lower == 0) {
+            a.w[1] += 2 * a.w[0];
+            a.w[2] -= a.w[0];
+            a.w[0] = 0;
+          }
+          if (s.upper == n - 1) {
+            a.w[2] += 2 * a.w[3];
+            a.w[1] -= a.w[3];
+            a.w[3] = 0;
+          }
+        }
       } else {
         a.idx[0] = s.lower;
         a.idx[1] = s.upper;
@@ -90,14 +112,14 @@ namespace DiFfRG
       return a;
     }
 
-    /// Linear on bounded axes, Catmull-Rom on periodic ones, see PeriodicCubicInterpolator3D.
-    template <typename NT, typename Coordinates, typename CT, typename View>
-    KOKKOS_FORCEINLINE_FUNCTION NT periodic_cubic_3d_at(const View &data, const device::array<size_t, 3> &sizes,
-                                                        const device::array<CT, 3> &idx)
+    /// Catmull-Rom along the axes in cubic_axes (bit a = axis a), linear along the others.
+    template <unsigned cubic_axes, typename NT, typename Coordinates, typename CT, typename View>
+    KOKKOS_FORCEINLINE_FUNCTION NT cubic_3d_at(const View &data, const device::array<size_t, 3> &sizes,
+                                               const device::array<CT, 3> &idx)
     {
-      const auto sx = make_axis_stencil<is_periodic_axis_v<Coordinates, 0>>(idx[0], sizes[0]);
-      const auto sy = make_axis_stencil<is_periodic_axis_v<Coordinates, 1>>(idx[1], sizes[1]);
-      const auto sz = make_axis_stencil<is_periodic_axis_v<Coordinates, 2>>(idx[2], sizes[2]);
+      const auto sx = make_axis_stencil<bool(cubic_axes & 1u), is_periodic_axis_v<Coordinates, 0>>(idx[0], sizes[0]);
+      const auto sy = make_axis_stencil<bool(cubic_axes & 2u), is_periodic_axis_v<Coordinates, 1>>(idx[1], sizes[1]);
+      const auto sz = make_axis_stencil<bool(cubic_axes & 4u), is_periodic_axis_v<Coordinates, 2>>(idx[2], sizes[2]);
 
       NT res = NT(0);
       for (int a = 0; a < sx.n; ++a)
@@ -110,12 +132,12 @@ namespace DiFfRG
       return res;
     }
 
-    template <bool periodic_cubic, typename NT, typename Coordinates, typename CT, typename View>
+    template <unsigned cubic_axes, typename NT, typename Coordinates, typename CT, typename View>
     KOKKOS_FORCEINLINE_FUNCTION NT interpolate_3d_at(const View &data, const device::array<size_t, 3> &sizes,
                                                      const device::array<CT, 3> &idx)
     {
-      if constexpr (periodic_cubic)
-        return periodic_cubic_3d_at<NT, Coordinates>(data, sizes, idx);
+      if constexpr (cubic_axes != 0u)
+        return cubic_3d_at<cubic_axes, NT, Coordinates>(data, sizes, idx);
       else
         return linear_3d_at<NT, Coordinates>(data, sizes, idx);
     }
@@ -126,7 +148,7 @@ namespace DiFfRG
    *
    * Obtained from LinearInterpolator3D::handle(); offers the same index(), at() and operator(). See has_kernel_handle.
    */
-  template <typename NT, typename Coordinates, typename Layout, bool periodic_cubic = false>
+  template <typename NT, typename Coordinates, typename Layout, unsigned cubic_axes = 0u>
   class LinearInterpolator3DHandle
   {
   public:
@@ -148,9 +170,9 @@ namespace DiFfRG
     NT KOKKOS_FUNCTION at(const device::array<ctype, 3> &idx) const
     {
       KOKKOS_IF_ON_DEVICE(
-          (return internal::interpolate_3d_at<periodic_cubic, NT, Coordinates>(View{device_data, sizes}, sizes, idx);))
+          (return internal::interpolate_3d_at<cubic_axes, NT, Coordinates>(View{device_data, sizes}, sizes, idx);))
       KOKKOS_IF_ON_HOST(
-          (return internal::interpolate_3d_at<periodic_cubic, NT, Coordinates>(View{host_data, sizes}, sizes, idx);))
+          (return internal::interpolate_3d_at<cubic_axes, NT, Coordinates>(View{host_data, sizes}, sizes, idx);))
     }
 
     NT KOKKOS_FUNCTION operator()(const ctype &x, const ctype &y, const ctype &z) const { return at(index(x, y, z)); }
@@ -186,9 +208,10 @@ namespace DiFfRG
    *
    * @tparam NT value type of the data (real, complex or autodiff)
    * @tparam Coordinates 3D coordinate system of the grid
-   * @tparam periodic_cubic cubic instead of linear along the periodic axes, see PeriodicCubicInterpolator3D
+   * @tparam cubic_axes axes interpolated cubically instead of linearly (bit a = axis a), see
+   * PeriodicCubicInterpolator3D and CubicInterpolator3D
    */
-  template <typename NT, typename Coordinates, bool periodic_cubic = false> class LinearInterpolator3D
+  template <typename NT, typename Coordinates, unsigned cubic_axes = 0u> class LinearInterpolator3D
   {
     static_assert(Coordinates::dim == 3, "LinearInterpolator3D requires 3D coordinates");
 
@@ -281,10 +304,10 @@ namespace DiFfRG
     {
       if constexpr (Twin::exists && std::is_same_v<CT, float>) {
         const auto &s = single();
-        return LinearInterpolator3DHandle<NT32, Coordinates32, typename ViewType32::array_layout, periodic_cubic>(
+        return LinearInterpolator3DHandle<NT32, Coordinates32, typename ViewType32::array_layout, cubic_axes>(
             s.device_data.data(), s.host_data.data(), sizes, *s.coordinates);
       } else
-        return LinearInterpolator3DHandle<NT, Coordinates, typename ViewType::array_layout, periodic_cubic>(
+        return LinearInterpolator3DHandle<NT, Coordinates, typename ViewType::array_layout, cubic_axes>(
             device_data.data(), host_data.data(), sizes, coordinates);
     }
 
@@ -320,8 +343,8 @@ namespace DiFfRG
     NT KOKKOS_FUNCTION at(const device::array<ctype, 3> &idx) const
     {
       KOKKOS_IF_ON_DEVICE(
-          (return internal::interpolate_3d_at<periodic_cubic, NT, Coordinates>(device_data, sizes, idx);))
-      KOKKOS_IF_ON_HOST((return internal::interpolate_3d_at<periodic_cubic, NT, Coordinates>(host_data, sizes, idx);))
+          (return internal::interpolate_3d_at<cubic_axes, NT, Coordinates>(device_data, sizes, idx);))
+      KOKKOS_IF_ON_HOST((return internal::interpolate_3d_at<cubic_axes, NT, Coordinates>(host_data, sizes, idx);))
     }
 
     /**
@@ -387,5 +410,18 @@ namespace DiFfRG
    * \f$\propto |p|\f$. Bounded axes stay linear.
    */
   template <typename NT, typename Coordinates>
-  using PeriodicCubicInterpolator3D = LinearInterpolator3D<NT, Coordinates, true>;
+  using PeriodicCubicInterpolator3D = LinearInterpolator3D<NT, Coordinates, internal::periodic_axes_v<Coordinates>>;
+
+  /**
+   * @brief LinearInterpolator3D with a cubic stencil along the axes in @p cubic_axes (bit a = axis a, default: all).
+   *
+   * Each cubic axis uses the Catmull-Rom interpolation of PeriodicCubicInterpolator3D, periodic or not. On a bounded
+   * axis the node beyond either end is the linear extrapolation of the two nodes inside, so the first and last cells
+   * use one-sided slopes and reproduce linear functions; outside the grid the boundary value is used, as for the linear
+   * stencil. Interior cells are exact for quadratics in the grid index, and the error falls like h^3 instead of h^2.
+   * The cubic is not monotonicity-preserving: where the data changes by a large factor between neighbouring nodes it
+   * can overshoot, so keep such axes linear.
+   */
+  template <typename NT, typename Coordinates, unsigned cubic_axes = 7u>
+  using CubicInterpolator3D = LinearInterpolator3D<NT, Coordinates, cubic_axes>;
 } // namespace DiFfRG

@@ -76,9 +76,27 @@ AUMPTestCase["MakeKernelGroup map_points takes one PointSpan per output", {"make
 AUMPTestCase["MakeKernelGroup rejects what it does not support", {"make-kernel", "group", "abort"},
     AUMPCHECKAbort[groupOf["AD" -> True]];
     AUMPCHECKAbort[groupOf["SplitKernel" -> True]];
-    AUMPCHECKAbort[groupOf["Integrator" -> "DiFfRG::IntegratorLat"]];
     AUMPCHECKAbort[MakeKernelGroup[{{ZA[p], "only"}}, "Name" -> "grp"]];
     AUMPCHECKAbort[MakeKernelGroup[{{ZA[p], "same"}, {ZB[p], "same"}}, "Name" -> "grp"]];
+];
+
+AUMPTestCase["Lattice kernels take groups, map_points and their symmetry traits", {"make-kernel", "group", "lattice", "funkit"},
+    Module[{files},
+        files = generateFlow["lat", MakeKernelGroup[
+            {{ZA[p] / (k^2 + q0^2 + q1^2 + q2^2 + q3^2), "first"}, {ZB[p] q0 q1 / (k^2 + q0^2 + q1^2 + q2^2 + q3^2), "second"}},
+            "Name" -> "lat", "Integrator" -> "DiFfRG::IntegratorLat", "d" -> 4, "Device" -> "GPU", "MapPoints" -> True,
+            "IntegrationVariables" -> {"q0", "q1", "q2", "q3"}, "Coordinates" -> {"LinearCoordinates1D<double>"},
+            "CoordinateArguments" -> {"p"}, "Parameters" -> $groupParameters,
+            "KernelTraits" -> {"lattice_regulated" -> {True, True, True, True}}]&];
+        AUMPCHECK[containsAll[files["lat.hh"], {
+            "DiFfRG::IntegratorLat<4, DiFfRG::MultiValue<double, 2>, lat_kernel<Regulator>, DiFfRG::GPU_exec> integrator;",
+            "map_points(const std::array<DiFfRG::PointSpan<double>, 2>& dest"}]];
+        (* q0 q1 is odd in q0 and q1, and symmetric under q0 <-> q1 and q2 <-> q3 *)
+        AUMPCHECK[containsAll[files["kernel.hh"], {
+            "static constexpr std::array<bool, 4> lattice_regulated{{true, true, true, true}};",
+            "static constexpr std::array<bool, 4> lattice_even{{false, false, true, true}};",
+            "static constexpr std::array<int, 4> lattice_permutation_blocks{{0, 0, 1, 1}};"}]];
+    ];
 ];
 
 AUMPTestCase["MakeKernel and MakeKernelGroup abort on an unknown option", {"make-kernel", "group", "abort"},

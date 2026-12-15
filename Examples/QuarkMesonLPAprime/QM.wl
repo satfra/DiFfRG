@@ -308,31 +308,31 @@ dressingRulesMesons = {
     RPidot[p1],
    	dressing[Rdot, {\[Sigma], \[Sigma]}, 1, {p1_, p2_}] :> RSigdot[p1]
    };
+(* Gamma contains qb K q, with p2 the quark momentum and K the sum of the three basis elements with dressings
+   (vec[p2, 0] + I muq), -1 and MQ; the spatial element is I gamma.p1, built on the antiquark momentum p1 = -p2.
+   FunKit's derivatives act right to left, so GammaN = -K. R and Rdot are the R_K of DeltaS = qb R_K q, the
+   coefficient in 1/2 Phi^a R_ab Phi^b that the Wetterich equation 1/2 G^ab d_t R_ab contracts; for a quark pair this is
+   minus the derivative of DeltaS. The inverse propagator is therefore GammaN - R = -(K + R_K). *)
 dressingRulesQuarks = {
    	(*propagators*)
-   	dressing[InverseProp, {qb, q}, 
-     1, {p1_, p2_}] :> (vec[p1, 0] + I muq),
-   	dressing[InverseProp, {qb, q}, 
-     2, {p1_, p2_}] :> (1 + RQ[p1]/Sqrt[sps[p1, p1]]),
-   	dressing[InverseProp, {qb, q}, 3, {p1_, p2_}] :> MQ[p1],
-   
+   	dressing[InverseProp, {qb, q}, 1, {p1_, p2_}] :> -(vec[p2, 0] + I muq),
+   	dressing[InverseProp, {qb, q}, 2, {p1_, p2_}] :> 1 + RQ[p2]/Sqrt[sps[p2, p2]],
+   	dressing[InverseProp, {qb, q}, 3, {p1_, p2_}] :> -MQ[p2],
+
    	(*GammaN*)
-   	dressing[GammaN, {qb, q}, 1, {p1_, p2_}] :> (vec[p2, 0] + I muq),
-   	(* The spatial basis element is I gamma.p1, built on the momentum p1 = -p2 of the antiquark leg, while all
-   	   other momentum-odd terms are written in the quark momentum p2: hence the explicit minus signs. *)
-   	dressing[GammaN, {qb, q}, 2, {p1_, p2_}] :> -1,
-   	dressing[GammaN, {qb, q}, 3, {p1_, p2_}] :> MQ[p2],
-   
-   
+   	dressing[GammaN, {qb, q}, 1, {p1_, p2_}] :> -(vec[p2, 0] + I muq),
+   	dressing[GammaN, {qb, q}, 2, {p1_, p2_}] :> 1,
+   	dressing[GammaN, {qb, q}, 3, {p1_, p2_}] :> -MQ[p2],
+
    	(*Regulator*)
    	dressing[R, {qb, q}, 2, {p1_, p2_}] :> -RQ[p2]/Sqrt[sps[p2, p2]],
    	dressing[Rdot, {qb, q}, 2, {p1_, p2_}] :> -RQdot[p2]/Sqrt[sps[p2, p2]]
    };
 dressingRulesInteraction = {
-   	(* The pion vertex is hPhi I gamma5 T^a with tr(T^a T^b) = 1/2; chiral symmetry, and the quark mass
-   	   MQ = hPhi sigma/Sqrt[2 Nf], require the sigma vertex hPhi T^0 with T^0 = 1/Sqrt[2 Nf]. *)
-   	dressing[GammaN, {\[Sigma], qb, q}, 1, {p1_, p2_, p3_}] :> hPhi/Sqrt[2 Nf],
-   	dressing[GammaN, {\[CapitalPi], qb, q}, 1, {p1_, p2_, p3_}] :> hPhi
+   	(* Gamma contains qb hPhi (T^0 sigma + I gamma5 T^a pion^a) q with tr(T^a T^b) = 1/2; chiral symmetry, and the quark
+   	   mass MQ = hPhi sigma/Sqrt[2 Nf], require T^0 = 1/Sqrt[2 Nf]. GammaN, the derivative, is minus these vertices. *)
+   	dressing[GammaN, {\[Sigma], qb, q}, 1, {p1_, p2_, p3_}] :> -hPhi/Sqrt[2 Nf],
+   	dressing[GammaN, {\[CapitalPi], qb, q}, 1, {p1_, p2_, p3_}] :> -hPhi
    };
 dressingRules := 
  dressingRulesMesons \[Union] dressingRulesQuarks \[Union] 
@@ -386,18 +386,19 @@ postTraceRulesQuarks = {
 
 (* ::Input::Initialization:: *)
 postTraceRules := postTraceRulesMesons \[Union] postTraceRulesQuarks
-qset = TBGetIndexSet["qbqFT", 1, p];
-qbset = TBGetIndexSet["qbqFT", 1, -p];
-sanityQuark = 
-  FTerm[FTerm[
-      GammaN[{qb, q}, {qbset, qset}] + R[{qb, q}, {qbset, qset}]], 
-     Propagator[{q, qb}, {qset, qbset}]] //. diagrammaticRules //. 
-   dressingRulesQuarks;
-sanityQuark = sanityQuark // FormTrace // Simplify;
-Print[sanityQuark, " should be -4 Nc Nf"]; 
+(* FunKit's propagator obeys G^bc Gamma_ca = gamma^b_a, which is -1 for quarks. In the diagrams contracted legs carry
+   opposite momenta, and so they do here. *)
+sanityQuark = With[{qbs = {-p, {da, ca, fa}}, qs = {p, {db, cb, fb}},
+    prop = Propagator[{q, qb}, {{-p, {db, cb, fb}}, {p, {da, ca, fa}}}]},
+   (FormTrace[FTerm[FTerm[GammaN[{qb, q}, {qbs, qs}]], prop] //. diagrammaticRules] -
+      FormTrace[FTerm[FTerm[R[{qb, q}, {qbs, qs}]], prop] //. diagrammaticRules]) //. dressingRulesQuarks];
+sanityQuark = sanityQuark //. {sps[-x_, y_] :> -sps[x, y], vec[-x_, i_] :> -vec[x, i]} // Simplify;
+Print[sanityQuark, " should be -4 Nc Nf"];
 
 
 (* ::Input::Initialization:: *)
+(* p0 is the frequency of the antiquark leg p1. The flows below set it to p0f + I muq, so that the quark's p_0 + I muq
+   is the real Matsubara frequency -p0f. *)
 PropParam[expr_] := ExpandScalarProductsFiniteT[expr] //. {
        p2 -> -p1,
        
@@ -438,13 +439,13 @@ sanityqbq =
       2, {qset, qbset}] GammaN[{qb, q}, {qbset, qset}]] /. 
    diagrammaticRules;
 sanityqbq = sanityqbq //. dressingRules // FormTrace // Simplify;
-sanityqbq = sanityqbq //. postTraceRules
+sanityqbq = sanityqbq //. postTraceRules;
+Print[sanityqbq, " should be 1"]
 
 
 (* ::Input::Initialization:: *)
-(* The projector takes the quark index first, so its indices are swapped w.r.t. the derivative order {qb, q}: the
-   swap of the two Grassmann legs costs a minus sign. *)
-traceExprEtaq = 
+(* The projector, which takes the quark index first, returns Z_q on GammaN (sanity check above): etaQ = -d_t Z_q. *)
+traceExprEtaq =
   FTerm[-TBGetProjector["qbqFT", 
      2, {i2, i1} /. 
       fRGqbq["1-Loop"]["ExternalIndices"]]] ** (fRGqbq["1-Loop"][
@@ -453,7 +454,7 @@ FlowEtaq =
   FormTrace[traceExprEtaq] /. dressingRules /. postTraceRules // 
    PropParam;
 FlowEtaq = 
- FlowEtaq /. p0 -> p0f - I muq /. Im[muq] -> 0 // Total // 
+ FlowEtaq /. p0 -> p0f + I muq /. Im[muq] -> 0 // Total // 
   QuickSimplify
 
 
@@ -510,7 +511,7 @@ sanityqbq =
 sanityqbq = sanityqbq /. dressingRules // FormTrace // Simplify;
 sanityqbq = sanityqbq //. postTraceRules // PropParam;
 sanityqbq = sanityqbq/(Sqrt[rhoPhi]/Sqrt[Nf]);
-Print[sanityqbq, " should be hPhi"]
+Print[sanityqbq, " should be -hPhi"]
 
 
 (* ::Input::Initialization:: *)
@@ -521,9 +522,10 @@ traceExprPhiqbq =
       "Expression"] /. diagrammaticRules);
 FlowPhiqbq = FormTrace[traceExprPhiqbq] /. dressingRules // Simplify;
 FlowPhiqbq = FlowPhiqbq //. postTraceRules // PropParam;
-FlowPhiqbq = FlowPhiqbq /. p0 -> p0f - I muq /. Im[muq] -> 0;
+FlowPhiqbq = FlowPhiqbq /. p0 -> p0f + I muq /. Im[muq] -> 0;
+(* The projection returns -MQ = -hPhi sigma/Sqrt[2 Nf] on GammaN (sanity check above). *)
 FlowPhiqbq = 
- FlowPhiqbq/(Sqrt[rhoPhi]/Sqrt[Nf]) // Total // QuickSimplify
+ -FlowPhiqbq/(Sqrt[rhoPhi]/Sqrt[Nf]) // Total // QuickSimplify
 
 
 (* ::Input::Initialization:: *)

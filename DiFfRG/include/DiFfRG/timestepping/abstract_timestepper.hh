@@ -60,8 +60,7 @@
  * | TimeStepperBoostABM                  | explicit 8-step Adams-Bashforth-Moulton        | \f$u\f$, \f$u+v\f$, \f$v\f$ | adaptive or fixed | no          | no  |
  * | TimeStepperRK                        | explicit Runge-Kutta (deal.II), see set_method | \f$v\f$ only            | fixed            | no           | no  |
  * | TimeStepperExplicitEuler             | forward Euler                                  | \f$u\f$ only            | fixed            | yes          | no  |
- * | TimeStepperImplicitEuler             | backward Euler                                 | \f$u\f$ only            | adaptive         | yes          | no  |
- * | TimeStepperTRBDF2                    | TR-BDF2 (trapezoidal + BDF2 stage)             | \f$u\f$ only            | adaptive         | yes          | no  |
+ * | TimeStepperESDIRK                    | ESDIRK of order 1, 2, 4 or 5 for \f$u\f$, explicit Runge-Kutta or Adams method for \f$v\f$ | \f$u\f$, \f$u+v\f$ | adaptive | yes | yes |
  *
  * Steppers that integrate only \f$u\f$ throw if the flow has variables \f$v\f$; steppers without mesh adaptation throw
  * when constructed with an adaptor other than NoAdaptivity. IDA is the default choice: it handles stiff flows,
@@ -75,13 +74,14 @@
  * |--------------------------------------------------|--------|---------|---------|
  * | `/timestepping/output_dt`                        | double | 0.1     | all: output every `output_dt` in \f$t\f$ |
  * | `/timestepping/implicit/dt`                      | double | 1e-4    | initial step of the implicit steppers |
- * | `/timestepping/implicit/minimal_dt`              | double | 1e-14   | smallest step. IDA steppers: bound on IDA's step size, which fails rather than step below it, and time resolution of the stuck check; ImplicitEuler, TRBDF2: at it steps are accepted regardless of error estimate and Newton convergence. |
+ * | `/timestepping/implicit/minimal_dt`              | double | 1e-14   | smallest step. IDA steppers: bound on IDA's step size, which fails rather than step below it, and time resolution of the stuck check; ESDIRK: at it steps are accepted regardless of error estimate and Newton convergence, but 10 such steps in a row abort the run (unless minimal_dt = maximal_dt) |
  * | `/timestepping/implicit/maximal_dt`              | double | 1       | largest step |
- * | `/timestepping/implicit/abs_tol`                 | double | 1e-13 (warns) | local error test (all implicit steppers); ImplicitEuler, TRBDF2: also Newton convergence |
+ * | `/timestepping/implicit/abs_tol`                 | double | 1e-13 (warns) | local error test (all implicit steppers); ESDIRK: also Newton convergence |
  * | `/timestepping/implicit/rel_tol`                 | double | 1e-7 (warns)  | as abs_tol |
  * | `/timestepping/implicit/max_non_linear_iterations` | uint | 3       | IDA steppers: Newton iterations per step attempt; see IDADriver |
  * | `/timestepping/implicit/local_tolerance_refresh` | double | 4       | IDA without variables and the IDA hybrids, for models with per-dof tolerances; see LocalAbsTolerances |
- * | `/timestepping/implicit/iterative_refinement`    | bool   | true    | UMFPack: refine every direct solve |
+ * | `/timestepping/implicit/esdirk_method`           | string | esdirk4 | ESDIRK: `euler`, `trbdf2`, `esdirk4` or `esdirk5`, see TimeStepperESDIRK_impl |
+ * | `/timestepping/implicit/iterative_refinement`    | bool   | true    | UMFPack: refine every direct solve (not ESDIRK) |
  * | `/timestepping/implicit/reuse_jacobian`          | bool   | true    | IDA steppers: when IDA changes its step size or order, only add the change of \f$\alpha\,\partial F/\partial\dot u\f$ to the last Jacobian instead of reassembling it; see IDADriver |
  * | `/timestepping/implicit/warm_restart`            | bool   | true    | IDA steppers: after a mesh adaptation continue at the same order and step size, the step history transferred to the new mesh (needs the dependency bundle's IDA internal headers; else, and with false, IDA restarts cold) |
  * | `/timestepping/implicit/jacobian_diagnostics`    | bool   | false   | implicit steppers: write `<run>_jacobian_diagnostics.csv` |
@@ -93,12 +93,13 @@
  * | `/timestepping/implicit/ida_error_dof_diagnostics_top_n` | uint | 8 | number of dofs reported |
  * | `/timestepping/explicit/dt`                      | double | 1e-2 (warns) | fixed-step steppers: the step; adaptive ones: the initial (BoostRK) or largest (ABM) step |
  * | `/timestepping/explicit/minimal_dt`              | double | 1e-16   | ABM error control: smallest step; also the time resolution of the stuck check (BoostRK, BoostABM) |
- * | `/timestepping/explicit/maximal_dt`              | double | 1e16    | BoostRK (variables only) and the IDA hybrids: largest explicit step |
- * | `/timestepping/explicit/abs_tol`                 | double | 1e-3 (warns) | BoostRK, BoostABM, IDA hybrids: local error test of the explicit steps |
+ * | `/timestepping/explicit/maximal_dt`              | double | 1e16    | BoostRK (variables only) and the hybrids: largest explicit step |
+ * | `/timestepping/explicit/abs_tol`                 | double | 1e-3 (warns) | BoostRK, BoostABM, hybrids: local error test of the explicit steps |
  * | `/timestepping/explicit/rel_tol`                 | double | 1e-3 (warns) | as abs_tol |
  * | `/timestepping/explicit/detect_stuck`            | bool   | true    | BoostRK: abort when the step size collapses |
- * | `/timestepping/explicit/error_control`           | bool   | true    | BoostABM, IDA_BoostABM: adapt the step to abs_tol/rel_tol; false: fixed step `explicit/dt` |
- * | `/timestepping/explicit/coupling_mode`           | int    | 1       | IDA_BoostABM, see TimeStepperSUNDIALS_IDA_BoostABM_impl |
+ * | `/timestepping/explicit/error_control`           | bool   | true    | BoostABM, IDA_BoostABM, ESDIRK: adapt the step to abs_tol/rel_tol; false: fixed step `explicit/dt` |
+ * | `/timestepping/explicit/method`                  | string | abm     | ESDIRK with variables: `abm`, `rk45` or `rk78` |
+ * | `/timestepping/explicit/coupling`                | string | half_step_ahead | hybrids: how far the explicit side runs ahead of the implicit one, `trailing`, `half_step_ahead` or `lookahead`; see TimeStepperSUNDIALS_IDA_BoostABM_impl (all three) and TimeStepperESDIRK_impl (no lookahead). IDA_BoostRK: only `trailing`, its default |
  *
  * The explicit error test of BoostRK and the ABM steppers requires, per component \f$i\f$,
  * \f$|e_i| \le \mathrm{abs\_tol} + \mathrm{rel\_tol}\,|y_i|\f$ for the estimated local error \f$e_i\f$ (BoostRK adds
@@ -347,6 +348,10 @@ namespace DiFfRG
         expl.rel_tol = config.get_double_or_warn("/timestepping/explicit/rel_tol", 1e-3);
         expl.detect_stuck = config.get_bool("/timestepping/explicit/detect_stuck", true);
         expl.error_control = config.get_bool("/timestepping/explicit/error_control", true);
+        if (config.contains("/timestepping/explicit/coupling_mode"))
+          throw std::invalid_argument(
+              "/timestepping/explicit/coupling_mode was replaced by /timestepping/explicit/"
+              "coupling = \"trailing\", \"half_step_ahead\" or \"lookahead\" (formerly 0, 1, 2).");
 
         // Sanity checks:
         if (expl.minimal_dt <= 0.0) throw std::invalid_argument("Minimal timestep size must be positive.");
